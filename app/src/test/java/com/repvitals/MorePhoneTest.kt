@@ -138,7 +138,7 @@ class PrivacyTest {
         val c = ApplicationProvider.getApplicationContext<android.app.Application>()
         val asked = c.packageManager.getPackageInfo(c.packageName, android.content.pm.PackageManager.GET_PERMISSIONS).requestedPermissions!!.toSet()
         assertFalse("android.permission.INTERNET" in asked); assertFalse("android.permission.ACCESS_NETWORK_STATE" in asked)
-        val told = listOf("BLUETOOTH", "LOCATION", "POST_NOTIFICATIONS", "ACTIVITY_RECOGNITION", "permission.health.", "FOREGROUND_SERVICE", "BOOT_COMPLETED", "aicore", "DYNAMIC_RECEIVER"); assertEquals("a new permission needs a reason on the card", emptyList<String>(), asked.filter { a -> told.none { it in a } }.filter { "test" !in it.lowercase() && "REORDER_TASKS" !in it })
+        val told = listOf("BLUETOOTH", "LOCATION", "POST_NOTIFICATIONS", "ACTIVITY_RECOGNITION", "permission.health.", "FOREGROUND_SERVICE", "BOOT_COMPLETED", "SET_ALARM", "aicore", "DYNAMIC_RECEIVER"); assertEquals("a new permission needs a reason on the card", emptyList<String>(), asked.filter { a -> told.none { it in a } }.filter { "test" !in it.lowercase() && "REORDER_TASKS" !in it })
         assertTrue(Ask.PLACE in Ask.here(30) && Ask.PLACE !in Ask.here(35))
         rule.setContent { Look(false) { PrivacyCard(MainViewModel(c)) } }; rule.onNodeWithText("Bluetooth").assertExists(); assertEquals(3, rule.onAllNodesWithText("Not allowed").fetchSemanticsNodes().size); shot("n10-privacy", rule.onNodeWithText("Your data and permissions"))
     }

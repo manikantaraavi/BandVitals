@@ -410,7 +410,7 @@ object RepProtocol {
         else -> "${f.v}" } }
 
     /** Decodes everything held for a set of days. Heart rate from the evening before counts towards a night. */
-    fun daily(all: List<Series>, profile: Profile?, zone: ZoneId = ZoneId.systemDefault(), found: MutableList<Nap>? = null): Days {
+    fun daily(all: List<Series>, profile: Profile?, zone: ZoneId = ZoneId.systemDefault(), found: MutableList<Nap>? = null, skip: List<DayLog.Span> = emptyList()): Days {
         val out = mutableMapOf<LocalDate, MutableMap<Metric, Double>>()
         fun put(d: LocalDate, m: Metric, v: Double) { out.getOrPut(d) { mutableMapOf() }[m] = v }
         fun of(m: Int) = all.filter { it.metric == m }
@@ -473,7 +473,7 @@ object RepProtocol {
             steps(s).takeIf { it in 1..200000 }?.let { put(s.date, Metric.STEPS, it.toDouble()) }
         }
         if (profile != null) hr.groupBy { it.first.toLocalDate() }.forEach { (d, s) ->
-            if (Scoring.enough(s.map { it.first.atZone(zone).toInstant().toEpochMilli() }, d)) put(d, Metric.TRIMP, Scoring.trimp(s.map { it.first.atZone(zone).toInstant().toEpochMilli() to it.second.toDouble() },
+            if (Scoring.enough(s.map { it.first.atZone(zone).toInstant().toEpochMilli() }, d)) put(d, Metric.TRIMP, Scoring.trimp(s.map { x -> x.first.atZone(zone).toInstant().toEpochMilli() to if (skip.any { x.first >= it.from && x.first < it.to }) 0.0 else x.second.toDouble() }, // no workout: counts like rest
                 Insights.restFor(out, d), profile.maxHr(d), profile.male, capMin = 2.0))
         }
         return out

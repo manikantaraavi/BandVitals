@@ -150,6 +150,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
     val water = Water(app)
     val journal = Journal(app)
+    val dayLog = DayLog(app)
+    /** [again]: it counts after all. The day's effort is worked out anew. */
+    fun countWorkout(from: java.time.LocalDateTime, to: java.time.LocalDateTime, again: Boolean) { if (again) dayLog.count(from, to) else dayLog.skip(from, to); viewModelScope.launch { decodeBand() } }
 
     // ---- Gym -----------------------------------------------------------------------------
     var gym by mutableStateOf<Gym?>(null); private set
@@ -426,7 +429,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         discardLive()
     }
 
-    fun deleteAll() { extras = Extras(); battery = null; batteryAt = null; power = Power(emptyList()); naps = emptyList(); Calibrate.clear(getApplication()); bandJob?.cancel(); syncJob?.cancel(); lastRead = null; Coach.clear(getApplication()); note = null; noteFacts = emptyList(); RepJob.cancel(getApplication()); ble.close(); stopRepLive(); repRaw.clear(); phoneSteps.clear(); timedSteps = emptyList(); pulse = emptyMap(); trace = emptyList(); repReport = null; repUnconfirmed = emptyList(); discardLive(); sources = emptyList(); water.clear(); journal.clear(); closeGym(); LocalAi.clear(getApplication()); modelName = null; noteJob?.cancel(); LocalAi.pick(getApplication(), LocalAi.Writer.BEST); writer = LocalAi.Writer.BEST; Nudge.clear(getApplication()); Cards.reset(getApplication()); Backup.clear(getApplication()); showBackup(); Goals.clear(getApplication()); RepLog.clear(getApplication()); update(Saved()); store.deleteCopies() }
+    fun deleteAll() { extras = Extras(); battery = null; batteryAt = null; power = Power(emptyList()); naps = emptyList(); Calibrate.clear(getApplication()); bandJob?.cancel(); syncJob?.cancel(); lastRead = null; Coach.clear(getApplication()); note = null; noteFacts = emptyList(); RepJob.cancel(getApplication()); ble.close(); stopRepLive(); repRaw.clear(); phoneSteps.clear(); timedSteps = emptyList(); pulse = emptyMap(); trace = emptyList(); repReport = null; repUnconfirmed = emptyList(); discardLive(); sources = emptyList(); water.clear(); journal.clear(); dayLog.clear(); closeGym(); LocalAi.clear(getApplication()); modelName = null; noteJob?.cancel(); LocalAi.pick(getApplication(), LocalAi.Writer.BEST); writer = LocalAi.Writer.BEST; Nudge.clear(getApplication()); Cards.reset(getApplication()); Backup.clear(getApplication()); showBackup(); Goals.clear(getApplication()); RepLog.clear(getApplication()); update(Saved()); store.deleteCopies() }
     // ---- Backup --------------------------------------------------------------------------
     /** [auto]: the app refreshes the file by itself. */
     class BackupState(val at: Long?, val auto: Boolean, val failed: Boolean, val undo: Boolean, val locked: Boolean)
@@ -490,7 +493,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             RepJob.cancel(c); liveJob?.cancelAndJoin(); bandJob?.cancelAndJoin(); syncJob?.cancelAndJoin()
             withContext(Dispatchers.IO) { work(c) }; RepLog.add(c, RepLog.What.RESTORED); message = done
         } catch (e: CancellationException) { throw e } catch (e: Exception) { RepLog.fault(c, RepLog.What.BACKUP_FAILED, e); message = words(e, "Couldn't restore. Your data was not changed.") }
-        apply(withContext(Dispatchers.IO) { store.open() }.saved); water.load(); journal.load(); Goals.load(c); Cards.load(c); noteJob?.cancel(); writer = LocalAi.writer(c); note = null; noteFacts = emptyList(); extras = Extras(); naps = emptyList(); pulse = emptyMap()
+        apply(withContext(Dispatchers.IO) { store.open() }.saved); water.load(); journal.load(); dayLog.load(); Goals.load(c); Cards.load(c); noteJob?.cancel(); writer = LocalAi.writer(c); note = null; noteFacts = emptyList(); extras = Extras(); naps = emptyList(); pulse = emptyMap()
         looks.getString("mode", null)?.let { m -> Mode.entries.firstOrNull { it.name == m } }?.let { mode = it }
         if (saved.profile != null) { RepJob.schedule(c); decodeBand(); sync() }
         showBackup(); refreshWidgets()

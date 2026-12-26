@@ -243,7 +243,8 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
     val effects = remember(days, vm.journal.days, p) { Journal.effects(vm.journal.days) { Scoring.sleep(days, it, p.sleepNeedH)?.value } }
     val story = remember(days, p, today, effects) { Story.of(days, p, today, effects) }
     @Composable fun show(card: Card) { when (card) {
-        Card.TONIGHT -> if (date == today && days.isNotEmpty()) TonightCard(days, p, date)
+        Card.FEEL -> if (date == today && days.isNotEmpty() && java.time.LocalTime.now().hour >= 4) FeelCard(vm, date, recovery?.value) { Scoring.recovery(days, it, p.sleepNeedH)?.value }
+        Card.TONIGHT -> if (date == today && days.isNotEmpty()) TonightCard(days, p, date) { vm.message = it }
         Card.NOTE -> if (date == today && days.isNotEmpty()) NoteCard(vm)
         Card.STORY -> if (date == today && story != null) StoryCard(story)
         Card.JOURNAL -> JournalCard(vm, date, effects)
@@ -326,7 +327,7 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
 
 /** When to sleep tonight and how long, with the sum behind it. */
 @Composable
-private fun TonightCard(days: Days, p: Profile, date: LocalDate) {
+private fun TonightCard(days: Days, p: Profile, date: LocalDate, say: (String) -> Unit) {
     val t = remember(days, p, date) { Insights.tonight(days, p.sleepNeedH, date) }
     // Another wake-up time, picked by dragging, moves the bedtime with it.
     var picked by rememberSaveable(date) { mutableStateOf<Double?>(null) }
@@ -342,6 +343,9 @@ private fun TonightCard(days: Days, p: Profile, date: LocalDate) {
             SleepWindow(days, date, bed, wake) { picked = it }
             Note(if (late) "Your bedtime has passed, so sleep as soon as you can." else "Start winding down around ${clock(Math.round((bed - .75) * 12) / 12.0)}, to wake at ${if (picked == null) "your usual " else ""}${clock(wake)}.")
             if (picked != null) Link("Back to my usual wake time") { picked = null } else Note("Slide the bar to try another wake-up time.", Muted)
+            val c = LocalContext.current
+            QuietButton("Silent alarm for ${clock(wake)}") { if (!SilentAlarm.set(c, wake)) say("No clock app on this phone took the alarm") }
+            Note("Your phone buzzes without sound, so keep it near you. Check in the clock app that the alarm is set to vibrate. The band can't buzz for this.", Muted)
         } else Note("A bedtime appears after 5 nights with a wake-up time.")
         var why by rememberSaveable { mutableStateOf(false) }
         Column {
@@ -572,7 +576,7 @@ private fun SleepScreen(vm: MainViewModel, p: Profile) {
             n.inBed?.let { Line("Time in bed", hm(it / 60), "${(100 * slept / (it / 60)).coerceAtMost(100.0).f(0)}% of it asleep") }
         }
     }
-    if (today == now) TonightCard(days, p, today)
+    if (today == now) TonightCard(days, p, today) { vm.message = it }
     val debt = Insights.sleepDebt(days, p.sleepNeedH, today)
     Section("Sleep bank") {
         if (debt == null) Note("Needs 5 nights in the last 7.")
@@ -636,8 +640,8 @@ private fun ActivityScreen(vm: MainViewModel, p: Profile) {
     if (today == now) { GymPanel(vm, p); if (vm.gym == null || vm.gym?.over != null) LivePanel(vm, p) }
     (if (today == now) vm.pulse.keys.maxOrNull() else today.takeIf { it in vm.pulse })?.let { d -> vm.pulse.getValue(d).takeIf { v -> v.any { it != null } }?.let { v -> Panel("Heart rate, ${if (d == now) "today" else d.format(DAY)}") { PulseChart(v)
         val busy = Findings.active(v, Insights.restFor(days, d), p.maxHr(d), days[d]?.get(Metric.WAKE)).sortedByDescending { it.minutes }.take(3).sortedBy { it.from }
-        busy.forEach { Line("Raised from ${clock(it.from / 12.0)}", "${it.minutes} min", "Average ${it.bpm.f(0)} bpm") }
-        if (busy.isNotEmpty()) Note("Found by itself and already part of your effort. Exercise, heat or stress can all raise it.", Muted) } } }
+        busy.forEach { Workout(vm, "Raised from ${clock(it.from / 12.0)}", "${it.minutes} min", "Average ${it.bpm.f(0)} bpm", d.atStartOfDay().plusMinutes(it.from * 5L), it.minutes, d > now.minusDays(29)) }
+        if (busy.isNotEmpty()) Note("Found by itself and already part of your effort. Exercise, heat, stress or a motorbike ride can all raise it. \"Not a workout\" takes it out of your effort.", Muted) } } }
     vm.pulse[today]?.let { v -> zones(v, day, Insights.restFor(days, today), p, today).takeIf { it.sum() >= 30 }?.let { z -> Panel(if (today == now) "Time in each zone, today" else "Time in each zone") { ZoneBars(z); Note("From five-minute averages after waking, so short bursts may not show.", Muted) } } }
     vm.extras.energy[today]?.let { e -> Panel("Body energy") { DayLine("Body energy", e, Tone.RECOVERY)
         Line("Highest", "${e.maxOf { it.second }}", e.maxBy { it.second }.first.let { clock(it.hour + it.minute / 60.0) }); Line("Lowest", "${e.minOf { it.second }}", e.minBy { it.second }.first.let { clock(it.hour + it.minute / 60.0) })
@@ -646,7 +650,7 @@ private fun ActivityScreen(vm: MainViewModel, p: Profile) {
         Findings.stressLevels(e.map { it.second }).forEach { (n, m) -> Line(n, hm(m / 60.0)) }
         Note("The band's own estimate, up to 100. Exercise and coffee can raise it too. It isn't a medical reading.", Muted) } }
     vm.extras.sports.filter { it.start.toLocalDate() == today }.takeIf { it.isNotEmpty() }?.let { l -> Section("Noticed by your band") { l.forEach { x ->
-        Line("${if (x.run) "Run" else if (x.walk) "Walk" else "Activity"}, ${clock(x.start.hour + x.start.minute / 60.0)}", "${x.minutes} min", listOfNotNull(x.steps.takeIf { it > 0 }?.let { "${steps(it.toDouble())} steps" }, x.kcal.takeIf { it > 0 }?.let { "$it kcal" }).joinToString(", ").ifEmpty { null }) } } }
+        Workout(vm, "${if (x.run) "Run" else if (x.walk) "Walk" else "Activity"}, ${clock(x.start.hour + x.start.minute / 60.0)}", "${x.minutes} min", listOfNotNull(x.steps.takeIf { it > 0 }?.let { "${steps(it.toDouble())} steps" }, x.kcal.takeIf { it > 0 }?.let { "$it kcal" }).joinToString(", ").ifEmpty { null }, x.start, x.minutes, today > now.minusDays(29)) } } }
     vm.extras.moved[today]?.let { m -> if (m.metres > 0 || m.kcal > 0 || m.hourly.any { it > 0 }) Panel("Movement, from the band") {
         if (m.hourly.any { it > 0 }) HourBars(m.hourly)
         if (m.metres > 0) Line("Distance", "${(m.metres / 1000.0).f(2)} km"); if (m.kcal > 0) Line("Calories burned", "${steps(m.kcal.toDouble())} kcal") } }

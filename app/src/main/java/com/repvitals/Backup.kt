@@ -22,7 +22,9 @@ object Backup {
     private const val LIMIT = 80 * 1024 * 1024
     private const val VERSION = 1
     private val RAW = Regex("rep_raw/[A-Za-z0-9_-]+(\\.[a-z]+)?")
-    private val FIXED = setOf("backup.json", "vitals.json", "water.json", "journal.json", "settings.json")
+    private val FIXED = setOf("backup.json", "vitals.json", "water.json", "journal.json", "daylog.json", "settings.json")
+    /** What a restore replaces. The place in this list names the file set aside, also for [repair], so only add at the end. */
+    private val PLACES = listOf("rep_raw", "user/water.json", "vitals.json", "user/journal.json", "user/daylog.json")
     class Info(val made: LocalDate?, val days: Int)
 
     /** The phone's own step counter is left out: it means nothing on another phone, and the steps it gave are already saved. */
@@ -38,6 +40,7 @@ object Backup {
             put("vitals.json", vitals.readBytes()); put("settings.json", settings(c).toString().toByteArray())
             File(c.filesDir, "user/water.json").takeIf { it.exists() }?.let { put("water.json", it.readBytes()) }
             File(c.filesDir, "user/journal.json").takeIf { it.exists() }?.let { put("journal.json", it.readBytes()) }
+            File(c.filesDir, "user/daylog.json").takeIf { it.exists() }?.let { put("daylog.json", it.readBytes()) }
             held.forEach { put("rep_raw/${it.first}", it.second, it.third) }
         }
         return out.toByteArray()
@@ -85,7 +88,7 @@ object Backup {
     }
     /** If the phone went off in the middle of a restore, puts the old files back. Runs before anything is read. */
     fun repair(c: Context) { val aside = File(c.filesDir, "restore_old"); if (!aside.exists()) return
-        runCatching { listOf("rep_raw", "user/water.json", "vitals.json", "user/journal.json").forEachIndexed { i, n -> val old = File(aside, "$i"); val live = File(c.filesDir, n)
+        runCatching { PLACES.forEachIndexed { i, n -> val old = File(aside, "$i"); val live = File(c.filesDir, n)
             if (old.exists()) { live.deleteRecursively(); Files.move(old.toPath(), live.toPath()) } }; aside.deleteRecursively(); File(c.filesDir, "restore_tmp").deleteRecursively() } }
     private fun replace(c: Context, b: ByteArray) {
         val m = unpack(b); val (_, head) = look(m); val times = head.optJSONObject("times") ?: JSONObject(); val now = System.currentTimeMillis()
@@ -95,13 +98,15 @@ object Backup {
         val vitals = File(stage, "vitals.json").apply { writeBytes(m.getValue("vitals.json")) }; val water = m["water.json"]?.let { w -> File(stage, "water.json").apply { writeBytes(w) } }
         // A journal that can't be read must not take the place of a good one.
         val journal = m["journal.json"]?.takeIf { runCatching { Journal.parse(it.decodeToString()) }.isSuccess }?.let { w -> File(stage, "journal.json").apply { writeBytes(w) } }
+        val log = m["daylog.json"]?.takeIf { runCatching { DayLog.parse(it.decodeToString()) }.isSuccess }?.let { w -> File(stage, "daylog.json").apply { writeBytes(w) } }
         // The old files are moved aside, not deleted, until all the new ones are in place. Any failure puts them back.
         val aside = File(c.filesDir, "restore_old"); aside.deleteRecursively(); aside.mkdirs(); val moved = mutableListOf<Pair<File, File>>()
         val swaps = listOf(raw to File(c.filesDir, "rep_raw"), water to File(c.filesDir, "user/water.json"), vitals to File(c.filesDir, "vitals.json")) +
-            (if (journal == null && "journal.json" in m) emptyList() else listOf(journal to File(c.filesDir, "user/journal.json")))
+            (if (journal == null && "journal.json" in m) emptyList() else listOf(journal to File(c.filesDir, "user/journal.json"))) +
+            (if (log == null && "daylog.json" in m) emptyList() else listOf(log to File(c.filesDir, "user/daylog.json")))
         try {
-            swaps.forEachIndexed { i, (new, live) ->
-                live.parentFile!!.mkdirs(); val old = File(aside, "$i"); if (live.exists()) Files.move(live.toPath(), old.toPath()); moved += old to live
+            swaps.forEach { (new, live) ->
+                live.parentFile!!.mkdirs(); val old = File(aside, "${PLACES.indexOf(live.relativeTo(c.filesDir).invariantSeparatorsPath)}"); if (live.exists()) Files.move(live.toPath(), old.toPath()); moved += old to live
                 if (new != null) Files.move(new.toPath(), live.toPath())
             }
         } catch (e: Exception) {

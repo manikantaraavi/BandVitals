@@ -7,7 +7,7 @@ import androidx.compose.runtime.setValue
 
 /** The cards under the main ones on Today. [more]: starts under "Show more". */
 enum class Card(val title: String, val more: Boolean = false) {
-    TONIGHT("Tonight"), NOTE("Your daily note"), WEEK("Recovery this week"), STORY("Your week in five pages"), BODY("Your body last night"), JOURNAL("Journal"), WATER("Water"),
+    FEEL("How you feel"), TONIGHT("Tonight"), NOTE("Your daily note"), WEEK("Recovery this week"), STORY("Your week in five pages"), BODY("Your body last night"), JOURNAL("Journal"), WATER("Water"),
     HEART("Heart rate since last evening", true), SHAPE("Your day's shape", true), AGE("Biological age", true), ASK("Ask your data", true)
 }
 

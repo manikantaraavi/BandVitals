@@ -17,6 +17,9 @@
     <!-- Keeps the hourly band read scheduled after a restart. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
+    <!-- Hands the silent alarm to the phone's clock app. Android never asks about this one. -->
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+
     <!-- Phone steps, used only for times the band wasn't worn. -->
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_HISTORY" />
