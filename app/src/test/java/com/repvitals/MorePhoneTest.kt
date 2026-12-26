@@ -3,6 +3,10 @@ package com.repvitals
 import android.app.NotificationManager
 import android.content.Context
 import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
@@ -29,6 +33,16 @@ class NudgeTest {
         Nudge.wind(c, at.plusMinutes(3)); Nudge.wind(c, at.plusMinutes(4)); assertEquals(listOf("Wind down"), notes)
         Nudge.charge(c, 10, 20.0, 7.0, t.atTime(20, 0)); Nudge.charge(c, 9, 20.0, 7.0, t.atTime(21, 0)); assertEquals(2, notes.size)
         Nudge.clear(c); Nudge.set(c, Nudge.Kind.CHARGE, false); Nudge.charge(c, 10, 20.0, 7.0, t.atTime(20, 0)); assertEquals(2, notes.size)
+    }
+    @Test fun lateSleepersAreRemindedEveryNight() {
+        val p = Profile(LocalDate.of(1995, 5, 5), true, 178.0, 76.0, 8.0); val late: Days = (0L..13L).associate { t.minusDays(it) to mapOf(Metric.SLEEP to 8.0, Metric.BED to 6.0, Metric.WAKE to 14.5, Metric.AWAKE to .5) }
+        val at = Nudge.windAt(Insights.tonight(late, 8.0, t).bed, t.atTime(18, 0))!!; assertTrue("$at", at.toLocalDate() == t.plusDays(1) && at.hour >= 4)
+        Nudge.plan(c, late, p, t.atTime(18, 0)); Nudge.wind(c, at); assertEquals(t.toString(), Nudge.sent(c, Nudge.Kind.WIND))
+    }
+    @Test fun aCutOffCopyIsRemoved() { val f = java.io.File(LocalAi.file(c).path + ".tmp").apply { parentFile!!.mkdirs(); writeText("x") }; LocalAi.sweep(c); assertFalse(f.exists()) }
+    @Test fun deletingEverythingLeavesNoNote() {
+        fillDays(c); LocalAi.pick(c, LocalAi.Writer.RULES); val vm = MainViewModel(c as android.app.Application); vm.refreshNote(); vm.deleteAll(); shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertNull(vm.note); assertEquals(LocalAi.Writer.BEST, vm.writer); assertTrue(c.getSharedPreferences("coach", 0).all.isEmpty())
     }
     @Test fun journalKeepsTagsAndEmptyDays() {
         val f = java.io.File.createTempFile("journal", ".json").apply { delete() }; val j = Journal(f)
@@ -88,4 +102,59 @@ abstract class MoreScreenTest(private val mode: String, private val prefix: Stri
     private fun pop(name: String) { val root = rule.onAllNodes(isRoot()).onLast().fetchSemanticsNode().root as androidx.compose.ui.node.RootForTest
         rule.runOnIdle { val v = (root as androidx.compose.ui.platform.ViewRootForTest).view; val b = android.graphics.Bitmap.createBitmap(v.width, v.height, android.graphics.Bitmap.Config.ARGB_8888); v.draw(android.graphics.Canvas(b))
             java.io.File("build/screens/$name.png").apply { parentFile!!.mkdirs() }.outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } } }
+}
+
+/** The tour opens from Today, says what this phone has, and stays away afterwards. */
+@RunWith(RobolectricTestRunner::class)
+@org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w360dp-h780dp-xhdpi")
+class TourTest {
+    @get:Rule val rule = androidx.compose.ui.test.junit4.createAndroidComposeRule<androidx.activity.ComponentActivity>()
+    @Test fun walksThroughAndEnds() {
+        android.provider.Settings.Global.putFloat(rule.activity.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
+        val c = ApplicationProvider.getApplicationContext<android.app.Application>(); val vm = MainViewModel(c)
+        rule.setContent { Look(false) { TourCard(vm); if (vm.touring) TourPages(vm) { vm.endTour() } } }
+        rule.onNodeWithText("Take the tour").performClick()
+        repeat(4) { rule.onNodeWithText("Next").performClick(); rule.waitForIdle() }
+        rule.onNodeWithText("AI on your phone").assertIsDisplayed(); shot("n9-tour-ai", rule.onNodeWithText("AI on your phone")); repeat(2) { rule.onNodeWithText("Next").performClick(); rule.waitForIdle() }; rule.onNodeWithText("Your data stays yours").assertIsDisplayed()
+        rule.onNodeWithText("Done").performClick(); rule.waitForIdle(); rule.onNodeWithText("Take the tour").assertDoesNotExist(); assertTrue(MainViewModel(c).toured)
+    }
+}
+
+private fun shot(name: String, n: SemanticsNodeInteraction) { val v = (n.fetchSemanticsNode().root as androidx.compose.ui.platform.ViewRootForTest).view
+    val b = android.graphics.Bitmap.createBitmap(v.width, v.height, android.graphics.Bitmap.Config.ARGB_8888); v.draw(android.graphics.Canvas(b)); java.io.File("build/screens/$name.png").apply { parentFile!!.mkdirs() }.outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } }
+
+/** What the app may do is listed in full, with the reason. */
+@RunWith(RobolectricTestRunner::class)
+@org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w360dp-h780dp-xhdpi")
+class PrivacyTest {
+    @get:Rule val rule = androidx.compose.ui.test.junit4.createAndroidComposeRule<androidx.activity.ComponentActivity>()
+    @Test fun everyPermissionIsExplained() {
+        val c = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val asked = c.packageManager.getPackageInfo(c.packageName, android.content.pm.PackageManager.GET_PERMISSIONS).requestedPermissions!!.toSet()
+        assertFalse("android.permission.INTERNET" in asked); assertFalse("android.permission.ACCESS_NETWORK_STATE" in asked)
+        val told = listOf("BLUETOOTH", "LOCATION", "POST_NOTIFICATIONS", "ACTIVITY_RECOGNITION", "permission.health.", "FOREGROUND_SERVICE", "BOOT_COMPLETED", "aicore", "DYNAMIC_RECEIVER"); assertEquals("a new permission needs a reason on the card", emptyList<String>(), asked.filter { a -> told.none { it in a } }.filter { "test" !in it.lowercase() && "REORDER_TASKS" !in it })
+        assertTrue(Ask.PLACE in Ask.here(30) && Ask.PLACE !in Ask.here(35))
+        rule.setContent { Look(false) { PrivacyCard(MainViewModel(c)) } }; rule.onNodeWithText("Bluetooth").assertExists(); assertEquals(3, rule.onAllNodesWithText("Not allowed").fetchSemanticsNodes().size); shot("n10-privacy", rule.onNodeWithText("Your data and permissions"))
+    }
+}
+
+/** The model choice on three kinds of phone. */
+@RunWith(RobolectricTestRunner::class)
+@org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w1200dp-h1000dp-xhdpi")
+class AiChoiceTest {
+    @get:Rule val rule = androidx.compose.ui.test.junit4.createAndroidComposeRule<androidx.activity.ComponentActivity>()
+    @Test fun eachPhoneCanChoose() {
+        android.provider.Settings.Global.putFloat(rule.activity.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
+        val picked = mutableListOf<LocalAi.Writer>(); val opened = mutableListOf<Model>(); var files = 0
+        rule.setContent { Look(false) { androidx.compose.foundation.layout.Row(androidx.compose.ui.Modifier.fillMaxSize().background(Paper)) {
+            listOf(Triple(Phone(15_400, 90_000, true, false, "SM8850", "16"), true, "Gemma 4 E2B"), Triple(Phone(7_600, 90_000, true, false, "MT6897", "15"), false, null), Triple(Phone(3_700, 9_000, true, false, "SM4350", "12"), false, null)).forEach { (p, own, name) ->
+                androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.weight(1f).padding(8.dp)) { AiChoice(p, if (own) Nano.HERE else Nano.NONE, Model.fitting(p), name, false, 6, if (own) LocalAi.Writer.FILE else LocalAi.Writer.BEST, null, null, { picked += it }, { opened += it }, { files++ }, {}, {}) } } } } }
+        rule.onNodeWithText("See all models").performClick(); rule.onNodeWithText("Get an AI model").performClick(); rule.onNodeWithText("See the models").performClick(); assertEquals(1, rule.onAllNodesWithText("No AI model is downloaded yet", substring = true).fetchSemanticsNodes().size); rule.waitForIdle()
+        rule.onNode(hasText("Gemini Nano") and SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.Role, androidx.compose.ui.semantics.Role.RadioButton)).performClick(); rule.onNodeWithText("Change model").performClick(); assertEquals(listOf(LocalAi.Writer.NANO), picked); assertEquals(1, files)
+        rule.onAllNodesWithText("Download Gemma 4 E2B").onFirst().performClick(); assertEquals(listOf(Model.LARGE), opened); assertTrue(rule.onAllNodesWithText("Needs about 8 GB of memory", substring = true).fetchSemanticsNodes().isNotEmpty())
+        rule.runOnIdle { val v = rule.activity.window.decorView; val b = android.graphics.Bitmap.createBitmap(v.width, v.height, android.graphics.Bitmap.Config.ARGB_8888); v.draw(android.graphics.Canvas(b)); java.io.File("build/screens/n8-ai.png").apply { parentFile!!.mkdirs() }.outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } }
+    }
 }

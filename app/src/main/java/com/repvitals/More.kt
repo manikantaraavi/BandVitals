@@ -66,9 +66,9 @@ private fun Toggle(name: String, on: Boolean, change: () -> Unit) = Switch(on, {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun JournalCard(vm: MainViewModel, date: LocalDate, effects: List<Journal.Effect>) {
-    val j = vm.journal; val day = j.days[date]
+    val j = vm.journal; val shown = date; val date = Journal.dayOf(shown, java.time.LocalDateTime.now()); val day = j.days[date]
     Panel("Journal", if (day == null) null else if (day.isEmpty()) "Nothing special" else "${day.size} logged") {
-        Note(if (date == vm.today) "What was part of today?" else "What was part of that day?")
+        Note(if (date != shown) "What was part of yesterday? Your night hasn't started yet, so this still counts for the day before." else if (date == vm.today) "What was part of today?" else "What was part of that day?")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Habit.entries.forEach { t -> Choice(t.word, day?.contains(t) == true) { j.toggle(date, t) } }
             Choice("None of these", day?.isEmpty() == true) { j.none(date) }
@@ -136,10 +136,10 @@ private fun StoryBars(p: Story.Page) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun GymPanel(vm: MainViewModel, p: Profile) {
-    val g = vm.gym; val s by vm.ble.state.collectAsState(); val withPermission = rememberBlePermission(vm)
+    val g = vm.gym; val s by vm.ble.state.collectAsState()
     if (g == null) {
         if (vm.live.running || vm.live.samples.isNotEmpty()) return // a recording is under way: one thing at a time
-        var rest by rememberSaveable { mutableIntStateOf(90) }
+        var rest by rememberSaveable { mutableIntStateOf(90) }; val withPermission = rememberBlePermission(vm) { vm.startGym(rest) } // without a pulse the time still counts
         Panel("Gym mode") {
             Note("Counts your sets and rests, and tells you when your pulse has come down enough for the next one.")
             Text("Shortest rest", style = body(15, Muted, 500))
@@ -148,7 +148,7 @@ internal fun GymPanel(vm: MainViewModel, p: Profile) {
         }
         return
     }
-    val bpm = vm.repBpm.takeIf { vm.repPulse != PulseCheck.State.STUCK } ?: s.bpm; val calm = remember(vm.days, p) { vm.gymCalm() }
+    val bpm = vm.gymPulse; val calm = remember(vm.days, p) { vm.gymCalm() }
     val state = g.state(vm.gymNow, bpm, calm); val feel = LocalHapticFeedback.current
     val view = androidx.compose.ui.platform.LocalView.current; val going = g.over == null
     DisposableEffect(going) { view.keepScreenOn = going; onDispose { view.keepScreenOn = false } }
@@ -163,13 +163,13 @@ internal fun GymPanel(vm: MainViewModel, p: Profile) {
             return@Panel
         }
         Text(when (state) { Gym.State.LIFTING -> "Set ${g.exercises.last() + 1}"; Gym.State.READY -> "Ready for set ${g.exercises.last() + 1}"; else -> "Rest" }, style = body(17, if (state == Gym.State.READY) Tone.RECOVERY.c else Muted, 600))
-        Figure(g.rested(vm.gymNow)?.let(Gym::time) ?: (bpm?.let { "$it bpm" } ?: "Go"), 84)
+        Figure(g.rested(vm.gymNow)?.let(Gym::time) ?: (bpm?.let { "$it bpm" } ?: "Go"), if (g.restFrom == null && bpm != null) 60 else 84)
         if (g.restFrom != null) Note(when {
             bpm == null -> "No live pulse right now, so only the time counts."
             state == Gym.State.READY && bpm > calm -> "Your pulse is still $bpm. Rest longer if you feel you need it."
             state == Gym.State.READY -> "Your pulse is down to $bpm."
             bpm > calm -> "Pulse $bpm, waiting for $calm" + (g.top?.takeIf { it > bpm }?.let { ". Down ${it - bpm} from the top" } ?: "") + "."
-            else -> "Pulse $bpm, already calm. Resting until ${Gym.time(g.rest.toLong())}." })
+            else -> "Pulse $bpm, already calm. Your rest is ${Gym.time(g.rest.toLong())}." })
         else if (bpm == null) Note("Waiting for a pulse. Sets and rests work without it.")
         MainButton(if (g.restFrom == null) "Set done" else "Start next set") { vm.gymSet() }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -191,56 +191,71 @@ internal fun RemindersCard(vm: MainViewModel) {
                 Column(Modifier.weight(1f).padding(end = 12.dp)) { Text(k.title, style = body(16, Ink, 500)); Text(k.about, style = body(14, Muted)) }
                 Toggle(k.title, on) { on = !on; Nudge.set(c, k, on); if (on) vm.saved.profile?.let { Nudge.plan(c, vm.days, it) } }
             } }
+        if (!vm.notificationsAllowed) Note("These need notifications, which are off for this app.", Muted)
         NotificationButton(vm)
     }
 }
 
 // ---- AI on this phone ----------------------------------------------------------------------
 
+/** Gemini Nano on this phone. [LATER]: the phone offers it and fetches it itself when a note is first written. */
+internal enum class Nano { CHECKING, HERE, LATER, NONE }
+@Composable
+internal fun rememberNano(): Nano { val n by produceState(Nano.CHECKING) { value = when (Coach.nanoReady()) { true -> Nano.HERE; null -> Nano.LATER; false -> Nano.NONE } }; return n }
+
+/** What the phone can run, and who writes the note. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AiCard(vm: MainViewModel) {
     val c = LocalContext.current; val phone = remember { Phone.of(c) }; val fits = remember { Model.fitting(phone) }
-    val nano by produceState<Result<Boolean?>?>(null) { value = Result.success(Coach.nanoReady()) }
+    val nano = rememberNano()
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::takeModel) }
-    var other by rememberSaveable { mutableStateOf(false) }
-    Section("AI on this phone") {
-        Line("Memory", "${(phone.ram / 1000.0).f(1)} GB"); Line("Chip", phone.chip, if (phone.wide) "64-bit" else "32-bit, too old for AI models"); Line("Android", phone.android)
-        val own = nano?.getOrNull() == true || nano?.isSuccess == true && nano?.getOrNull() == null
-        val name = vm.modelName
-        when {
-            nano == null -> Note("Checking for a built-in model…", Muted)
-            own -> { Text("Gemini Nano is built in", style = body(17, Ink, 600)); Note("The best fit for this phone. It already writes your daily note, so there is nothing to set up.") }
-            name != null -> { Text(name, style = body(17, Ink, 600)); Note(if (LocalAi.failed(c)) "It stopped working on this phone, so your notes are written by the app's own rules." else "Writes your daily note" + (LocalAi.seconds(c)?.let { ", in about $it seconds" } ?: "") + ".") }
-            fits.isEmpty() -> { Text("The app's own rules fit this phone", style = body(17, Ink, 600)); Note("AI models need more memory or a newer chip. Your notes and every other feature work the same without one.") }
-            else -> Suggest(fits.first(), "Best fit for this phone")
-        }
-        if (!own && nano != null) {
-            vm.modelBusy?.let { Syncing(it, vm.modelProgress) }
-            if (vm.modelBusy == null && name == null && fits.isNotEmpty()) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MainButton("Open its download page") { open(c, fits.first(), vm) }; QuietButton("Choose the file") { pick.launch(arrayOf("*/*")) } }
-                Note("Your browser downloads the file, because this app has no internet access. Then choose it here. The model runs only on your phone.", Muted)
-                if (fits.size > 1) { Link(if (other) "Hide the smaller model" else "A smaller model") { other = !other }
-                    if (other) fits.drop(1).forEach { m -> Suggest(m, null); Link("Open the page for ${m.title}") { open(c, m, vm) } } }
-            }
-            if (vm.modelBusy == null && name != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                QuietButton("Test it") { vm.testModel() }; QuietButton("Use another file") { pick.launch(arrayOf("*/*")) }; QuietButton("Remove") { vm.removeModel() } }
+    AiChoice(phone, nano, fits, vm.modelName, LocalAi.failed(c), LocalAi.seconds(c), vm.writer, vm.modelBusy, vm.modelProgress, vm::pickWriter, { open(c, it, vm) }, { pick.launch(arrayOf("*/*")) }, vm::testModel, vm::removeModel)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun AiChoice(phone: Phone, nano: Nano, fits: List<Model>, name: String?, failed: Boolean, seconds: Int?, writer: LocalAi.Writer, busy: String?, progress: Float?,
+    choose: (LocalAi.Writer) -> Unit, page: (Model) -> Unit, file: () -> Unit, test: () -> Unit, remove: () -> Unit) = Section("AI on this phone") {
+    val own = nano == Nano.HERE || nano == Nano.LATER; val none = !own && name == null
+    val best = when { nano == Nano.HERE -> "Gemini Nano, already built in"; own -> "Gemini Nano, which your phone downloads by itself"; fits.isNotEmpty() -> fits.first().title; else -> "The app's own rules" }
+    if (nano == Nano.CHECKING) Note("Checking for a built-in model…", Muted) else Line("Best fit", "", best)
+    Note("${(phone.ram / 1000.0).f(1)} GB of memory, ${phone.chip} chip, ${if (phone.wide) "64-bit" else "32-bit"}, Android ${phone.android}", Muted)
+    Text("Who writes your daily note", style = body(15, Muted, 500))
+    val choices = LocalAi.Writer.entries.filter { when (it) { LocalAi.Writer.NANO -> own; LocalAi.Writer.FILE -> name != null; else -> true } }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { PillItems(choices, writer.takeIf { it in choices } ?: LocalAi.Writer.BEST, { it.word }, choose) }
+    Note(when {
+        writer == LocalAi.Writer.RULES -> "The app writes it by fixed rules, without AI."
+        name != null && failed && (writer == LocalAi.Writer.FILE || !own) -> "$name stopped working on this phone, so the app writes the note itself."
+        writer == LocalAi.Writer.FILE && name != null -> "$name writes it" + (seconds?.let { ", in about $it seconds" } ?: "") + "."
+        nano == Nano.CHECKING && name == null -> "Looking for a model…"
+        own -> "Gemini Nano writes it."
+        name != null -> "$name writes it" + (seconds?.let { ", in about $it seconds" } ?: "") + "."
+        else -> if (fits.isEmpty()) "This phone has too little memory for an AI model, so the app writes it by fixed rules. Everything else works the same." else "No AI model is downloaded yet, so the app writes it by fixed rules. Everything else works the same."
+    } + if (writer == LocalAi.Writer.RULES || none) "" else " If an answer doesn't match your numbers, the app uses its own note.")
+    if (busy != null) { Syncing(busy, progress); return@Section }
+    if (name != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { QuietButton("Test it") { test() }; QuietButton("Change model") { file() }; QuietButton("Remove") { remove() } }
+    var all by rememberSaveable { mutableStateOf(false) }
+    Column {
+        Link(if (all) "Hide the models" else if (name == null) (if (own) "Add another model" else if (fits.isEmpty()) "See the models" else "Get an AI model") else "See all models") { all = !all }
+        Unfold(all) {
+            Line("Gemini Nano", if (nano == Nano.HERE) "Built in" else if (own) "Available" else "Not here", if (nano == Nano.HERE) null else if (own) "Your phone downloads it when a note is first written" else "Comes with some newer phones only")
+            Model.entries.forEach { m -> val no = m.why(phone)
+                Line(m.title, if (m.mb >= 1000) "${(m.mb / 1000.0).f(1)} GB" else "${m.mb} MB", if (no != null) "$no, so not for this phone" else if (m == fits.first()) "Fits this phone. ${m.about}" else m.about)
+                if (no == null) { Note("File: ${m.file}", Muted); Link("Download ${m.title}") { page(m) } } }
+            if (fits.isNotEmpty()) { Note("Your browser downloads the file, because this app has no internet access. Then choose it here. Other .litertlm models may work too.", Muted); if (name == null) MainButton("Choose the file") { file() } }
         }
     }
 }
-@Composable
-private fun Suggest(m: Model, head: String?) { if (head != null) Text(head, style = body(15, Muted, 500))
-    Line(m.title, if (m.mb >= 1000) "${(m.mb / 1000.0).f(1)} GB" else "${m.mb} MB", m.about); Note("File: ${m.file}", Muted) }
 private fun open(c: android.content.Context, m: Model, vm: MainViewModel) { runCatching { c.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(m.url))) }.onFailure { vm.message = "No browser found. The address is ${m.url}" } }
 
 // ---- Updates -------------------------------------------------------------------------------
 
-/** The newest release on GitHub. The browser fetches it, so this app still needs no internet access. */
+/** A page in the browser compares this version with the newest release, so this app still needs no internet access. */
 internal object Update {
     const val PAGE = "https://github.com/manikantaraavi/BandVitals/releases/latest"
     fun file(abis: List<String>) = when { "arm64-v8a" in abis -> "BandVitals-arm64.apk"; "armeabi-v7a" in abis && "x86_64" !in abis && "x86" !in abis -> "BandVitals-older-32bit.apk"; else -> "BandVitals-universal.apk" }
-    fun link(abis: List<String>) = "$PAGE/download/${file(abis)}"
+    fun link(version: String?, abis: List<String>) = "https://manikantaraavi.github.io/BandVitals/update.html?v=${version.orEmpty()}&file=${file(abis)}"
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -252,7 +267,32 @@ internal fun UpdateCard(vm: MainViewModel) {
     Section("Update") {
         version?.let { Line("Your version", it) }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            MainButton("Download the newest") { go(Update.link(abis)) }; QuietButton("See what's new") { go(Update.PAGE) } }
-        Note("Your browser gets the file from GitHub. Open it when it's done and Android updates the app. Your data stays.", Muted)
+            MainButton("Check for updates") { go(Update.link(version, abis)) }; QuietButton("See what's new") { go(Update.PAGE) } }
+        Note("Opens a page in your browser that tells you if there is a newer version, and downloads it if you want. It gets only the version number and which file suits your phone.", Muted)
+    }
+}
+
+// ---- What the app may do -------------------------------------------------------------------
+
+/** Every permission the app can ask you for, and why. Internet isn't among them. */
+internal enum class Ask(val title: String, val why: String) {
+    BAND("Bluetooth", "To read your band. This is the only one the app really needs."), PLACE("Location", "Android 11 and older ask this for Bluetooth. The app never looks up where you are."),
+    NOTES("Notifications", "Optional. For your morning and evening note, and the reminders you switch on."), STEPS("Physical activity", "Optional. To count phone steps while the band is off."),
+    HEALTH("Health Connect", "Optional. Reads health data other apps saved. It never writes there.");
+    /** Null when Android handles it on another screen. */
+    fun given(c: android.content.Context): Boolean? { fun ok(p: String) = c.checkSelfPermission(p) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        return when (this) { BAND -> if (android.os.Build.VERSION.SDK_INT >= 31) blePermissions().all(::ok) else true; PLACE -> blePermissions().all(::ok); NOTES -> Coach.allowed(c)
+            STEPS -> android.os.Build.VERSION.SDK_INT < 29 || ok(android.Manifest.permission.ACTIVITY_RECOGNITION); HEALTH -> null } }
+    companion object { fun here(sdk: Int = android.os.Build.VERSION.SDK_INT) = entries.filter { it != PLACE || sdk < 31 } }
+}
+
+@Composable
+internal fun PrivacyCard(vm: MainViewModel) {
+    val c = LocalContext.current
+    Section("Your data and permissions") {
+        Note("All your data is on this phone. The app has no internet access, no account and no ads.")
+        Ask.here().forEach { a -> Line(a.title, when (a.given(c)) { true -> "Allowed"; false -> "Not allowed"; null -> "" }, a.why) }
+        Note("The app also starts its hourly band reading again after the phone restarts.", Muted)
+        QuietButton("Change permissions") { runCatching { c.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", c.packageName, null))) }.onFailure { vm.message = "Open your phone's settings, then Apps and BandVitals" } }
     }
 }

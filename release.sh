@@ -8,9 +8,12 @@ mkdir -p "$to"; rm -f "$to"/BandVitals-*.apk "$to"/SHA256.txt
 cp "$from/app-arm64-v8a-release.apk" "$to/BandVitals-arm64.apk"
 cp "$from/app-armeabi-v7a-release.apk" "$to/BandVitals-older-32bit.apk"
 cp "$from/app-universal-release.apk" "$to/BandVitals-universal.apk"
-aapt=$(ls "$tools"/aapt2* | head -1)
+count=$(git rev-list --count HEAD); aapt=$(ls "$tools"/aapt2* | head -1)
 for f in "$to"/*.apk; do
   "$JAVA_HOME/bin/java" -jar "$tools/lib/apksigner.jar" verify "$f"
-  if "$aapt" dump permissions "$f" | grep -qE 'permission.(INTERNET|ACCESS_NETWORK_STATE)'; then echo "$f asks for internet access" >&2; exit 1; fi
+  # Read it all first, so a failing tool stops the release instead of passing the check.
+  about=$("$aapt" dump badging "$f")
+  if grep -qE 'permission.(INTERNET|ACCESS_NETWORK_STATE)' <<< "$about"; then echo "$f asks for internet access" >&2; exit 1; fi
+  if ! grep -qF "versionCode='$count' versionName='1.1.$count'" <<< "$about"; then echo "$f doesn't have version 1.1.$count" >&2; exit 1; fi
 done
 (cd "$to" && sha256sum BandVitals-*.apk | tee SHA256.txt && ls -lh BandVitals-*.apk)

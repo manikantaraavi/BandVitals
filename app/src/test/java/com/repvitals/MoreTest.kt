@@ -69,7 +69,7 @@ class MoreTest {
     }
 
     @Test fun eachPhoneGetsItsOwnUpdate() {
-        assertEquals("https://github.com/manikantaraavi/BandVitals/releases/latest/download/BandVitals-arm64.apk", Update.link(listOf("arm64-v8a", "armeabi-v7a")))
+        assertEquals("https://manikantaraavi.github.io/BandVitals/update.html?v=1.1.14&file=BandVitals-arm64.apk", Update.link("1.1.14", listOf("arm64-v8a", "armeabi-v7a")))
         assertEquals("BandVitals-older-32bit.apk", Update.file(listOf("armeabi-v7a", "armeabi"))); assertEquals("BandVitals-universal.apk", Update.file(listOf("x86_64", "x86"))); assertEquals("BandVitals-universal.apk", Update.file(emptyList()))
     }
 
@@ -79,6 +79,19 @@ class MoreTest {
         assertEquals(Model.LARGE, Model.fitting(phone(11_500)).first()); assertEquals(Model.LARGE, Model.fitting(phone(7_600)).first()); assertEquals(Model.SMALL, Model.fitting(phone(5_600)).single())
         assertTrue(Model.fitting(phone(3_800)).isEmpty()); assertTrue("32-bit", Model.fitting(phone(11_500, wide = false)).isEmpty()); assertTrue(Model.fitting(phone(11_500, low = true)).isEmpty())
     }
+    @Test fun youDecideWhoWrites() {
+        assertEquals(listOf(LocalAi.Writer.NANO, LocalAi.Writer.FILE), LocalAi.order(LocalAi.Writer.BEST)); assertEquals(listOf(LocalAi.Writer.FILE), LocalAi.order(LocalAi.Writer.FILE)); assertTrue(LocalAi.order(LocalAi.Writer.RULES).isEmpty())
+        assertEquals("Needs about 8 GB of memory", Model.LARGE.why(Phone(5_600, 9, true, false, "x", "14"))); assertEquals("Needs a 64-bit phone", Model.SMALL.why(Phone(9_000, 9, false, false, "x", "14")))
+    }
+    @Test fun swappedScoresAndSpelledHoursAreRefused() {
+        val am = listOf("You slept 6 h 40, a sleep score of 71.", "Recovery is 58: normal for you, so train as planned.")
+        assertFalse(Coach.acceptable("You slept nine hours last night, a lovely long rest.", am)); assertFalse(Coach.acceptable("Your recovery is 71 and your sleep score is 58 today.", am))
+        assertTrue(Coach.acceptable("Your recovery is 58 and your sleep score is 71 today.", am)); assertTrue(Coach.acceptable("You slept 6 hours 40 minutes. This one is a good day to train.", am)); assertTrue(Coach.acceptable("Your recovery after 6 h 40 of sleep is 58, so train as planned.", am))
+    }
+    @Test fun beforeFourTheEveningIsNotOver() { val d = java.time.LocalDate.of(2026, 3, 8)
+        assertEquals(d.minusDays(1), Journal.dayOf(d, d.atTime(0, 30))); assertEquals(d, Journal.dayOf(d, d.atTime(4, 0))); assertEquals("an older day you opened", d.minusDays(3), Journal.dayOf(d.minusDays(3), d.atTime(0, 30))) }
+    @Test fun theTourSaysWhenNoModelIsThere() {
+        assertTrue("No AI model is downloaded" in Tour.ai(Nano.NONE, null, true)); assertTrue("too little memory" in Tour.ai(Nano.NONE, null, false)); assertTrue("Gemma" in Tour.ai(Nano.NONE, "Gemma", true)); assertTrue("nothing to download" in Tour.ai(Nano.HERE, null, true)) }
     @Test fun thinkingAloudIsLeftOut() { assertEquals("Good morning.", LocalAi.tidy("<think>\nhmm\n</think>\n\n**Good morning.**")); assertEquals("Hi", LocalAi.tidy("\"Hi\"")) }
     /** Answers real small models gave: every number is known, yet they are wrong. */
     @Test fun knownNumbersWithTheWrongMeaningAreRefused() {

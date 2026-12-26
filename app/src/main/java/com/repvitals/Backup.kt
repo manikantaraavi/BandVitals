@@ -49,6 +49,7 @@ object Backup {
         c.getSharedPreferences("look", 0).getString("mode", null)?.let { put("mode", it) }
         c.getSharedPreferences("cards", 0).let { p -> for (k in listOf("order", "folded")) p.getString(k, null)?.let { put("cards_$k", it) } }
         c.getSharedPreferences("nudges", 0).let { p -> for (k in Nudge.Kind.entries) if (p.contains(k.name)) put("nudge_${k.name}", p.getBoolean(k.name, true)) }
+        put("writer", LocalAi.writer(c).name)
     }
 
     private fun InputStream.upTo(n: Int): ByteArray { val o = ByteArrayOutputStream(); val b = ByteArray(64 * 1024)
@@ -94,7 +95,8 @@ object Backup {
         val journal = m["journal.json"]?.takeIf { runCatching { Journal.parse(it.decodeToString()) }.isSuccess }?.let { w -> File(stage, "journal.json").apply { writeBytes(w) } }
         // The old files are moved aside, not deleted, until all the new ones are in place. Any failure puts them back.
         val aside = File(c.filesDir, "restore_old"); aside.deleteRecursively(); aside.mkdirs(); val moved = mutableListOf<Pair<File, File>>()
-        val swaps = listOf(raw to File(c.filesDir, "rep_raw"), water to File(c.filesDir, "user/water.json"), vitals to File(c.filesDir, "vitals.json"), journal to File(c.filesDir, "user/journal.json"))
+        val swaps = listOf(raw to File(c.filesDir, "rep_raw"), water to File(c.filesDir, "user/water.json"), vitals to File(c.filesDir, "vitals.json")) +
+            (if (journal == null && "journal.json" in m) emptyList() else listOf(journal to File(c.filesDir, "user/journal.json")))
         try {
             swaps.forEachIndexed { i, (new, live) ->
                 live.parentFile!!.mkdirs(); val old = File(aside, "$i"); if (live.exists()) Files.move(live.toPath(), old.toPath()); moved += old to live
@@ -111,6 +113,8 @@ object Backup {
         s.optString("mode").takeIf { x -> Mode.entries.any { it.name == x } }?.let { c.getSharedPreferences("look", 0).edit().putString("mode", it).apply() }
         c.getSharedPreferences("cards", 0).edit().clear().apply { for (k in listOf("order", "folded")) if (s.has("cards_$k")) putString(k, s.optString("cards_$k").take(400)) }.apply()
         c.getSharedPreferences("nudges", 0).edit().apply { for (k in Nudge.Kind.entries) if (s.has("nudge_${k.name}")) putBoolean(k.name, s.optBoolean("nudge_${k.name}", true)) else remove(k.name) }.apply()
+        // The model file itself isn't in a backup.
+        LocalAi.Writer.entries.firstOrNull { it.name == s.optString("writer") }?.let { LocalAi.pick(c, if (it == LocalAi.Writer.FILE && LocalAi.name(c) == null) LocalAi.Writer.BEST else it) }
     }
 
     // ---- The file you chose --------------------------------------------------------------

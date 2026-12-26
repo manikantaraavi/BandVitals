@@ -33,6 +33,8 @@ class Journal(private val file: File) {
     data class Effect(val tag: Habit, val with: Double, val without: Double, val nights: Int, val others: Int, val clear: Boolean)
     companion object {
         const val NEEDED = 5
+        /** The day a tap belongs to: before 4 am the evening isn't over yet, so it is still the day before. */
+        fun dayOf(shown: LocalDate, now: java.time.LocalDateTime) = if (shown == now.toLocalDate() && now.hour < 4) shown.minusDays(1) else shown
         fun parse(s: String): Map<LocalDate, Set<Habit>> = JSONObject(s).let { o -> o.keys().asSequence().associate { k ->
             LocalDate.parse(k) to o.getJSONArray(k).let { a -> (0 until a.length()).mapNotNull { i -> Habit.entries.firstOrNull { it.name == a.getString(i) } }.toSet() } } }
 

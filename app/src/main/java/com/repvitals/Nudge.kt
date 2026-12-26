@@ -41,15 +41,15 @@ object Nudge {
         if (!on(c, Kind.WIND) || !Coach.allowed(c)) return
         val bed = Insights.tonight(days, p.sleepNeedH, now.toLocalDate()).bed; val at = windAt(bed, now) ?: return
         if (sent(c, Kind.WIND) == now.toLocalDate().toString()) return
-        prefs(c).edit().putFloat("bed", bed!!.toFloat()).putString("for", at.toString()).apply()
+        prefs(c).edit().putFloat("bed", bed!!.toFloat()).putString("for", at.toString()).putString("night", now.toLocalDate().toString()).apply()
         c.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(), intent(c))
     }
     /** The alarm rang. An alarm that Android held back for over half an hour, or that belongs to another day, says nothing. */
     fun wind(c: Context, now: LocalDateTime = LocalDateTime.now()) {
         val at = runCatching { LocalDateTime.parse(prefs(c).getString("for", null)) }.getOrNull() ?: return
         if (!on(c, Kind.WIND) || Duration.between(at, now).toMinutes() !in -2..30) return
-        // The night belongs to the evening it starts in, also when winding down falls after midnight.
-        send(c, Kind.WIND, (if (at.hour < 4) at.minusDays(1) else at).toLocalDate(), "To be asleep by ${clock(prefs(c).getFloat("bed", 0f).toDouble())}, put the screen away and dim the lights.")
+        // The night belongs to the evening it was planned in, also when winding down falls after midnight.
+        send(c, Kind.WIND, runCatching { LocalDate.parse(prefs(c).getString("night", null)) }.getOrDefault(at.toLocalDate()), "To be asleep by ${clock(prefs(c).getFloat("bed", 0f).toDouble())}, put the screen away and dim the lights.")
     }
     fun charge(c: Context, percent: Int, perDay: Double?, wake: Double?, now: LocalDateTime = LocalDateTime.now()) {
         if (on(c, Kind.CHARGE) && mustCharge(percent, perDay, wake, now)) send(c, Kind.CHARGE, now.toLocalDate(), "It is at $percent% and may not last until you wake up. A short charge now keeps tonight's sleep recorded.")

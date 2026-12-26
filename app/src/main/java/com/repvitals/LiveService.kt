@@ -23,7 +23,9 @@ class LiveService : Service() {
         return START_NOT_STICKY
     }
     companion object {
-        fun start(c: Context) { runCatching { c.startForegroundService(Intent(c, LiveService::class.java)) } }
+        /** Without Bluetooth permission Android refuses this kind of service and ends the app. Recording then works while the app is open. */
+        fun start(c: Context) { if (blePermissions().any { c.checkSelfPermission(it) != android.content.pm.PackageManager.PERMISSION_GRANTED }) return
+            runCatching { c.startForegroundService(Intent(c, LiveService::class.java)) } }
         /** The next set can start. It buzzes, so the phone can stay in a pocket. */
         fun ready(c: Context, set: Int) { if (!Coach.allowed(c)) return
             val nm = c.getSystemService(NotificationManager::class.java)

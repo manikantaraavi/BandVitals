@@ -39,7 +39,7 @@ data class Live(
 }
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
-    init { Backup.repair(app) }
+    init { Backup.repair(app); LocalAi.sweep(app) }
     private val store = Store(app)
     private val health = HealthSource(app)
     val ble = BleBand(app)
@@ -65,8 +65,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val notificationsAllowed get() = Coach.allowed(getApplication())
     fun notificationsGranted() = Coach.schedule(getApplication())
 
+    private var noteJob: Job? = null
     fun refreshNote() {
         val p = saved.profile ?: return
+        if (trying) return // the model is being tested; the note follows
         val slot = Coach.slot()
         val facts = Coach.facts(days, p, LocalDate.now(), slot)
         if (facts == noteFacts) return
@@ -75,15 +77,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (repLive && note != null && slot == noteSlot && now - noteAt < 20 * 60_000) return
         noteAt = now; noteSlot = slot
         noteFacts = facts
+        // Two at once would wait for each other, and an old one must not answer after you picked another writer.
+        val before = noteJob?.also { it.cancel() }
         if (facts.isEmpty()) { note = null; return }
         val old = Coach.saved(getApplication(), facts)
         note = (old ?: facts.take(4).joinToString(" ")) to (old != null)
         if (old != null) return
-        viewModelScope.launch {
+        noteJob = viewModelScope.launch {
+            before?.join(); val gone = LocalAi.left
             // Any problem with the model just leaves the plain note in place.
             val text = try { noteBusy = "Writing…"; Coach.write(getApplication(), facts, slot) { noteBusy = "Getting your phone's AI model ready…" } }
                 catch (e: CancellationException) { throw e } catch (e: Throwable) { null } finally { noteBusy = null }
             if (text != null && facts == noteFacts) { Coach.save(getApplication(), facts, text); note = text to true }
+            else if (text == null && gone != LocalAi.left && facts == noteFacts) noteFacts = emptyList() // you left meanwhile: try again next time
         }
     }
 
@@ -151,7 +157,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var gymNow by mutableStateOf(0L); private set
     private var gymJob: Job? = null
     /** The pulse as far as it can be trusted right now. */
-    val gymPulse get() = (repBpm.takeIf { repPulse != PulseCheck.State.STUCK } ?: ble.state.value.bpm)
+    val gymPulse get() = (repBpm.takeIf { repPulse != PulseCheck.State.STUCK && System.currentTimeMillis() - repBpmAt < 35_000 } ?: ble.state.value.bpm)
+    private var repBpmAt = 0L
     fun gymCalm() = LocalDate.now().let { d -> saved.profile?.let { Gym.calm(Insights.restFor(days, d), it.maxHr(d)) } ?: 110 }
     fun startGym(rest: Int) {
         if (gym?.over == null && gym != null) return
@@ -160,12 +167,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
     private fun gymTick() {
         gymNow = System.currentTimeMillis(); val g = (gym ?: return).beat(gymPulse); if (g != gym) gym = g
-        if (!g.told && g.state(gymNow, gymPulse, gymCalm()) == Gym.State.READY) { gym = g.copy(told = true); LiveService.ready(getApplication(), g.sets + 1) }
+        if (!g.told && g.state(gymNow, gymPulse, gymCalm()) == Gym.State.READY) { gym = g.copy(told = true); LiveService.ready(getApplication(), g.exercises.last() + 1) }
     }
     fun gymSet() { val now = System.currentTimeMillis(); gymNow = now; gym = gym?.let { if (it.restFrom == null) it.setDone(now, gymPulse) else it.startSet(now) } }
     fun gymNext() { gym = gym?.nextExercise(System.currentTimeMillis()) }
     fun finishGym() { gymJob?.cancel(); gym = gym?.finish(System.currentTimeMillis()); if (live.running) stopLive() }
     fun closeGym() { gymJob?.cancel(); gym = null }
+
+    // ---- The tour --------------------------------------------------------------------------
+    var toured by mutableStateOf(app.getSharedPreferences("look", 0).getBoolean("toured", false)); private set
+    var touring by mutableStateOf(false)
+    fun endTour() { touring = false; toured = true; getApplication<Application>().getSharedPreferences("look", 0).edit().putBoolean("toured", true).apply() }
 
     // ---- A model you pick yourself -------------------------------------------------------
     var modelName by mutableStateOf(LocalAi.name(app)); private set
@@ -179,16 +191,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     c.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE), null, null, null)?.use { q -> if (q.moveToFirst()) { q.getString(0)?.let { name = it }; if (!q.isNull(1)) size = q.getLong(1) } }
                     LocalAi.take(c, uri, name.removeSuffix(".litertlm"), size) { modelProgress = it }
                 }
-                modelName = LocalAi.name(c); tryModel()
+                modelName = LocalAi.name(c); tryModel(new = true)
             } catch (e: CancellationException) { throw e } catch (e: Exception) { message = (e as? IllegalArgumentException)?.message ?: "Couldn't copy the model" }
             finally { modelBusy = null; modelProgress = null }
         } }
     /** One short run, so you know at once whether this phone copes. */
-    private suspend fun tryModel() { val c = getApplication<Application>(); LocalAi.retry(c); modelProgress = null; modelBusy = "Trying it out. The first time can take a minute…"
-        val ok = LocalAi.ask(c, "Write one short, friendly sentence that wishes someone a good day.", 180_000) != null
-        message = if (ok) "The model works on this phone" else "This phone couldn't run the model. Try a smaller one."; if (ok) { noteFacts = emptyList(); Coach.forget(c) } }
+    private var trying = false
+    private suspend fun tryModel(new: Boolean = false) { val c = getApplication<Application>(); trying = true; try { noteJob?.cancelAndJoin(); LocalAi.retry(c); modelProgress = null; modelBusy = "Trying it out. The first time can take a minute…"
+        val ok = LocalAi.ask(c, "Write one short, friendly sentence that wishes someone a good day.") != null
+        message = if (ok) "The model works on this phone" else if (LocalAi.short(c)) "The phone is low on memory right now. Close some apps and test it again." else "This phone couldn't run the model. Try a smaller one."; if (ok && new) { LocalAi.pick(c, LocalAi.Writer.FILE); writer = LocalAi.Writer.FILE } } finally { trying = false; rewrite() } }
     fun testModel() { if (modelBusy == null) viewModelScope.launch { try { tryModel() } finally { modelBusy = null } } }
-    fun removeModel() { LocalAi.clear(getApplication()); modelName = null; message = "Model removed" }
+    fun removeModel() { LocalAi.clear(getApplication()); modelName = null; message = "Model removed"; writer = LocalAi.writer(getApplication()); rewrite() }
+    var writer by mutableStateOf(LocalAi.writer(app)); private set
+    fun pickWriter(w: LocalAi.Writer) { if (w == writer) return; LocalAi.pick(getApplication(), w); writer = w; rewrite() }
+    /** Writes today's note again, by whoever is picked now. */
+    private fun rewrite() { Coach.forget(getApplication()); noteFacts = emptyList(); noteSlot = null; note = null; refreshNote() }
     private suspend fun decodeNow() {
         val profile = saved.profile ?: return
         val decoded = withContext(Dispatchers.Default) {
@@ -305,7 +322,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** [hr] is null when the pulse is gone and -1 when this report just didn't carry one. */
     private fun onReport(hr: Int?, steps: Int?) {
-        if (hr == null) repBpm = null else if (hr > 0) { val t = System.currentTimeMillis(); repBpm = hr; repPulse = pulseCheck.add(hr, t); if (repPulse != PulseCheck.State.STUCK) { onBeat(hr, emptyList()); trace = trace.filter { it.first > t - 600_000 } + (t to hr) } }
+        if (hr == null) repBpm = null else if (hr > 0) { val t = System.currentTimeMillis(); repBpm = hr; repBpmAt = t; repPulse = pulseCheck.add(hr, t); if (repPulse != PulseCheck.State.STUCK) { onBeat(hr, emptyList()); trace = trace.filter { it.first > t - 600_000 } + (t to hr) } }
         val clock = java.time.LocalTime.now()
         // Around midnight the band's total may still be yesterday's.
         if (steps == null || steps <= 0 || saved.profile == null || clock.toSecondOfDay() !in 120..86_340) return
@@ -407,7 +424,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         discardLive()
     }
 
-    fun deleteAll() { extras = Extras(); battery = null; batteryAt = null; power = Power(emptyList()); naps = emptyList(); Calibrate.clear(getApplication()); bandJob?.cancel(); syncJob?.cancel(); lastRead = null; Coach.clear(getApplication()); note = null; noteFacts = emptyList(); RepJob.cancel(getApplication()); ble.close(); stopRepLive(); repRaw.clear(); phoneSteps.clear(); timedSteps = emptyList(); pulse = emptyMap(); trace = emptyList(); repReport = null; repUnconfirmed = emptyList(); discardLive(); sources = emptyList(); water.clear(); journal.clear(); closeGym(); LocalAi.clear(getApplication()); modelName = null; Nudge.clear(getApplication()); Cards.reset(getApplication()); Backup.clear(getApplication()); showBackup(); Goals.clear(getApplication()); RepLog.clear(getApplication()); update(Saved()); store.deleteCopies() }
+    fun deleteAll() { extras = Extras(); battery = null; batteryAt = null; power = Power(emptyList()); naps = emptyList(); Calibrate.clear(getApplication()); bandJob?.cancel(); syncJob?.cancel(); lastRead = null; Coach.clear(getApplication()); note = null; noteFacts = emptyList(); RepJob.cancel(getApplication()); ble.close(); stopRepLive(); repRaw.clear(); phoneSteps.clear(); timedSteps = emptyList(); pulse = emptyMap(); trace = emptyList(); repReport = null; repUnconfirmed = emptyList(); discardLive(); sources = emptyList(); water.clear(); journal.clear(); closeGym(); LocalAi.clear(getApplication()); modelName = null; noteJob?.cancel(); LocalAi.pick(getApplication(), LocalAi.Writer.BEST); writer = LocalAi.Writer.BEST; Nudge.clear(getApplication()); Cards.reset(getApplication()); Backup.clear(getApplication()); showBackup(); Goals.clear(getApplication()); RepLog.clear(getApplication()); update(Saved()); store.deleteCopies() }
     // ---- Backup --------------------------------------------------------------------------
     /** [auto]: the app refreshes the file by itself. */
     class BackupState(val at: Long?, val auto: Boolean, val failed: Boolean, val undo: Boolean)
@@ -449,7 +466,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             RepJob.cancel(c); liveJob?.cancelAndJoin(); bandJob?.cancelAndJoin(); syncJob?.cancelAndJoin()
             withContext(Dispatchers.IO) { work(c) }; RepLog.add(c, RepLog.What.RESTORED); message = done
         } catch (e: CancellationException) { throw e } catch (e: Exception) { RepLog.fault(c, RepLog.What.BACKUP_FAILED, e); message = words(e, "Couldn't restore. Your data was not changed.") }
-        apply(withContext(Dispatchers.IO) { store.open() }.saved); water.load(); journal.load(); Goals.load(c); Cards.load(c); note = null; noteFacts = emptyList(); extras = Extras(); naps = emptyList(); pulse = emptyMap()
+        apply(withContext(Dispatchers.IO) { store.open() }.saved); water.load(); journal.load(); Goals.load(c); Cards.load(c); noteJob?.cancel(); writer = LocalAi.writer(c); note = null; noteFacts = emptyList(); extras = Extras(); naps = emptyList(); pulse = emptyMap()
         looks.getString("mode", null)?.let { m -> Mode.entries.firstOrNull { it.name == m } }?.let { mode = it }
         if (saved.profile != null) { RepJob.schedule(c); decodeBand(); sync() }
         showBackup(); refreshWidgets()

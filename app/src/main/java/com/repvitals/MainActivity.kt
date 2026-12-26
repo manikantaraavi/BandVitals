@@ -29,6 +29,7 @@ class MainActivity : ComponentActivity() {
     override fun onPause() { super.onPause(); vm.hidden(isChangingConfigurations) }
     /** In split screen both apps stay resumed, so follow the one being touched. */
     override fun onTopResumedActivityChanged(top: Boolean) { super.onTopResumedActivityChanged(top); if (top) enter() else vm.hidden(isChangingConfigurations) }
+    override fun onStop() { super.onStop(); if (!isChangingConfigurations) LocalAi.left++ }
     override fun onResume() { super.onResume(); enter() }
     private fun enter() {
         vm.shown()

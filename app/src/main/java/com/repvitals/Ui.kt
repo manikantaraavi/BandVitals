@@ -89,6 +89,7 @@ private fun Screens(vm: MainViewModel) {
     LaunchedEffect(vm.message) { vm.message?.let { snack.showSnackbar(it); vm.message = null } }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     androidx.activity.compose.BackHandler(profile != null && tab != 0) { tab = 0 }
+    if (profile != null && vm.touring) TourPages(vm) { vm.endTour() }
     LaunchedEffect(vm.goTo) { vm.goTo?.let { if (profile != null) tab = it; vm.goTo = null } }
     val wall = rememberGraphicsLayer(); val scene = rememberGraphicsLayer()
     val (one, two) = when (if (profile == null) 0 else tab) { 0 -> Tone.RECOVERY to Tone.NIGHT; 1 -> Tone.NIGHT to Tone.HEART; 2 -> Tone.MOVE to Tone.HEART; 3 -> Tone.HEART to Tone.NIGHT; else -> Tone.NIGHT to Tone.RECOVERY }
@@ -182,7 +183,7 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
     val days = vm.days; val day = days[date].orEmpty()
     LaunchedEffect(editing) { scroll.scrollTo(0) }
     BackHandler(editing) { editing = false }
-    var arranging by remember { mutableStateOf(false) }
+    var arranging by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(arranging) { scroll.scrollTo(0) }
     BackHandler(arranging) { arranging = false }
     if (arranging) { ArrangeCards { arranging = false }; return }
@@ -200,6 +201,7 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
     DayTitle(vm, null, if (date == today) vm.lastRead?.let { t -> "Band read ${ago(t)}" + (vm.battery?.let { ". Battery ${it.percent}%" + if (it.charge == 1) ", charging" else "" } ?: "") + if (vm.bluetoothOn) "" else ". Bluetooth is off" } else null)
     vm.battery?.takeIf { date == today && it.percent <= 20 && it.charge != 1 && it.charge != 3 }?.let { Panel { Text("Charge your band", style = body(17, Bad, 600)); Note("Its battery is at ${it.percent}%, so it may not last the night.") } }
     if (vm.repStep != null) Syncing(vm.repStep!!, vm.repProgress) else if (vm.syncing) Busy()
+    if (date == today) TourCard(vm)
     if (days.isEmpty() && !vm.syncing) Panel("No readings yet") {
         Note("Read your Noise REP directly, or type in the numbers you see in NoiseFit.")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { MainButton("Connect") { open(4) }; QuietButton("Enter by hand") { editing = true } }
@@ -454,7 +456,7 @@ private fun NoteCard(vm: MainViewModel) {
 @Composable
 internal fun NotificationButton(vm: MainViewModel) {
     var allowed by remember { mutableStateOf(vm.notificationsAllowed) }
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> allowed = ok; if (ok) vm.notificationsGranted() }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> allowed = ok; if (ok) vm.notificationsGranted() else vm.message = "Notifications are off. You can allow them for BandVitals in your phone's settings." }
     LaunchedEffect(allowed) { if (allowed) vm.notificationsGranted() }
     if (!allowed && Build.VERSION.SDK_INT >= 33) QuietButton("Notify me morning and evening") { ask.launch(Manifest.permission.POST_NOTIFICATIONS) }
 }
@@ -781,11 +783,11 @@ fun blePermissions() = if (Build.VERSION.SDK_INT >= 31) arrayOf(Manifest.permiss
 
 /** Returns a runner that asks for Bluetooth permission if needed, then does the action. */
 @Composable
-internal fun rememberBlePermission(vm: MainViewModel): (() -> Unit) -> Unit {
+internal fun rememberBlePermission(vm: MainViewModel, refused: (() -> Unit)? = null): (() -> Unit) -> Unit {
     val context = LocalContext.current
     var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
-        if (r.values.all { it }) pending?.invoke() else vm.message = "Bluetooth permission is needed to find the band"
+        if (r.values.all { it }) pending?.invoke() else { vm.message = "Bluetooth permission is needed to find the band"; refused?.invoke() }
         pending = null
     }
     return { action ->
@@ -838,7 +840,9 @@ private fun BandScreen(vm: MainViewModel, p: Profile) {
         Note("If it isn't found, put it on its powered dock until the light flashes blue. Don't unpair it: that erases the band.", Muted)
     }
     BackupCard(vm)
+    PrivacyCard(vm)
     UpdateCard(vm)
+    Link("Take the tour") { vm.touring = true }
     Section("Past data", if (vm.saved.history.isEmpty()) null else "${vm.saved.history.size} days") {
         Note("Bring in earlier days from a BandVitals data file.")
         QuietButton("Import a file") { import.launch(arrayOf("application/json", "text/*", "application/octet-stream")) }

@@ -4,7 +4,7 @@ name: Build
 on:
   push:
     branches: [main]
-    paths-ignore: ['**.md', LICENSE]
+    paths-ignore: ['**.md', LICENSE, 'docs/**']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -42,7 +42,7 @@ jobs:
       # Android only updates an app signed with the same key, so a release needs the real one.
       - name: Signing key
         env:
-          KEY: ${{ secrets.SIGNING_KEY }}
+          KEY: ${{ github.ref == 'refs/heads/main' && secrets.SIGNING_KEY || '' }}
         run: |
           mkdir -p ~/.android
           echo "ANDROID_USER_HOME=$HOME/.android" >> "$GITHUB_ENV"
@@ -71,7 +71,11 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with: { name: BandVitals, path: files }
-      - run: gh release create "$VERSION" files/* --target "$GITHUB_SHA" --latest --generate-notes --title "BandVitals $VERSION"
+      - run: |
+          if gh release view "$VERSION" > /dev/null 2>&1; then echo "$VERSION is already out"; exit 0; fi
+          # Building an older commit again must not become the newest version.
+          newest=$(gh release list --limit 100 --json tagName --jq '.[].tagName' | cat - <(echo "$VERSION") | sort -V | tail -1)
+          gh release create "$VERSION" files/* --target "$GITHUB_SHA" --latest="$([ "$newest" = "$VERSION" ] && echo true || echo false)" --generate-notes --title "BandVitals $VERSION"
         env:
           VERSION: ${{ needs.apks.outputs.version }}
           GH_TOKEN: ${{ github.token }}

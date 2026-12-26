@@ -207,7 +207,9 @@ fun Modifier.ring(touch: InteractionSource, shape: Shape = RoundedCornerShape(10
 /** One choice out of a few. */
 @Composable
 fun <T> Pills(items: List<T>, picked: T?, name: (T) -> String, pick: (T) -> Unit) =
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) { PillItems(items, picked, name, pick) }
+@Composable
+internal fun <T> PillItems(items: List<T>, picked: T?, name: (T) -> String, pick: (T) -> Unit) {
         items.forEach { i -> val on = i == picked
             Box(Modifier.heightIn(min = 48.dp).then(if (on) Modifier.clip(CircleShape).background(Ink) else Modifier.clip(CircleShape).border(1.dp, Rule, CircleShape))
                 .selectable(on, role = Role.RadioButton) { pick(i) }.padding(horizontal = 18.dp, vertical = 12.dp), Alignment.Center) { Text(name(i), style = body(15, if (on) Paper else Soft, 500)) } }

@@ -42,9 +42,11 @@ enum class Model(val title: String, val mb: Int, val ram: Int, val about: String
     LARGE("Gemma 4 E2B", 2482, 7000, "Writes good notes.", "gemma-4-E2B-it-litert-lm", "gemma-4-E2B-it.litertlm"),
     SMALL("Qwen3 0.6B", 343, 5000, "Often gets facts wrong. The app then keeps its own note.", "Qwen3-0.6B", "Qwen3-0.6B_dynamic_wi4b32_afp32.litertlm");
     val url get() = "https://huggingface.co/litert-community/$page"
+    /** Why this phone can't run it, or null when it can. */
+    fun why(p: Phone) = if (!p.wide) "Needs a 64-bit phone" else if (p.low || p.ram < ram) "Needs about ${if (ram >= 7000) 8 else 6} GB of memory" else null
     companion object {
         /** Models this phone has the memory for. Empty: the written rules do the work, which they can on every phone. */
-        fun fitting(p: Phone) = if (!p.wide || p.low) emptyList() else entries.filter { p.ram >= it.ram }
+        fun fitting(p: Phone) = entries.filter { it.why(p) == null }
     }
 }
 
@@ -54,19 +56,25 @@ enum class Model(val title: String, val mb: Int, val ram: Int, val about: String
  */
 object LocalAi {
     private const val FAILS = 2
+    /** Who writes the daily note. Whatever is picked, the app's own rules step in when a model has no good answer. */
+    enum class Writer(val word: String) { BEST("Best for this phone"), NANO("Gemini Nano"), FILE("My model"), RULES("No AI") }
+    fun writer(c: Context) = c.getSharedPreferences("ai", Context.MODE_PRIVATE).getString("writer", null)?.let { n -> Writer.entries.firstOrNull { it.name == n } } ?: Writer.BEST
+    fun pick(c: Context, w: Writer) = c.getSharedPreferences("ai", Context.MODE_PRIVATE).edit().putString("writer", w.name).apply()
+    /** Which models to ask, in order. */
+    fun order(w: Writer) = when (w) { Writer.BEST -> listOf(Writer.NANO, Writer.FILE); Writer.RULES -> emptyList(); else -> listOf(w) }
     private fun prefs(c: Context) = c.getSharedPreferences("model", Context.MODE_PRIVATE)
     fun file(c: Context) = File(c.filesDir, "model/model.litertlm")
     fun name(c: Context): String? = prefs(c).getString("name", null)?.takeIf { file(c).exists() }
     fun failed(c: Context) = prefs(c).getInt("fails", 0) >= FAILS
     fun seconds(c: Context) = prefs(c).getInt("seconds", 0).takeIf { it > 0 }
-    fun clear(c: Context) { file(c).parentFile!!.deleteRecursively(); File(c.cacheDir, "model").deleteRecursively(); prefs(c).edit().clear().apply() }
+    fun clear(c: Context) { file(c).parentFile!!.deleteRecursively(); File(c.cacheDir, "model").deleteRecursively(); prefs(c).edit().clear().apply(); if (writer(c) == Writer.FILE) pick(c, Writer.BEST) }
     fun retry(c: Context) = prefs(c).edit().remove("fails").apply()
 
     /** Copies the picked file in, after checking that it is a model and that there is room. Throws with words for the user. */
     fun take(c: Context, u: Uri, name: String, size: Long, progress: (Float) -> Unit) {
         fun no(s: String): Nothing = throw IllegalArgumentException(s)
+        val f = file(c); f.parentFile!!.mkdirs(); val tmp = File(f.path + ".tmp"); tmp.delete()
         if (size > 0 && size + 300_000_000 > c.filesDir.usableSpace) no("There isn't enough free storage for this model")
-        val f = file(c); f.parentFile!!.mkdirs(); val tmp = File(f.path + ".tmp")
         try {
             (c.contentResolver.openInputStream(u) ?: no("Couldn't open that file")).use { i ->
                 val head = ByteArray(8); var n = 0; while (n < 8) { val r = i.read(head, n, 8 - n); if (r < 0) break; n += r }
@@ -80,13 +88,20 @@ object LocalAi {
         } finally { tmp.delete() }
     }
 
+    /** Removes a copy that was cut off, which can be gigabytes. For when the app starts. */
+    fun sweep(c: Context) { File(file(c).path + ".tmp").delete() }
+    /** Counts how often the app left the screen. Android may stop a model then, which says nothing about the phone. */
+    @Volatile var left = 0
+    fun short(c: Context) = ActivityManager.MemoryInfo().also(c.getSystemService(ActivityManager::class.java)::getMemoryInfo).lowMemory
+
     /** Some models think aloud first; only the answer counts. */
     fun tidy(s: String) = s.substringAfterLast("</think>").replace("<think>", "").replace("**", "").trim().removeSurrounding("\"").trim()
 
     /** The model's answer, or null when there is none, it takes over [wait] milliseconds, or its process ends. */
-    suspend fun ask(c: Context, prompt: String, wait: Long = 90_000): String? {
+    suspend fun ask(c: Context, prompt: String, wait: Long = 180_000): String? {
         if (name(c) == null || failed(c)) return null
-        val m = ActivityManager.MemoryInfo().also(c.getSystemService(ActivityManager::class.java)::getMemoryInfo); if (m.lowMemory) return null
+        if (short(c)) return null
+        val gone = left
         val answer = CompletableDeferred<String?>(); val from = System.currentTimeMillis()
         val back = Messenger(Handler(Looper.getMainLooper()) { answer.complete(it.data.getString("text")); true })
         val link = object : ServiceConnection {
@@ -98,7 +113,7 @@ object LocalAi {
         try {
             if (!c.bindService(Intent(c, ModelService::class.java), link, Context.BIND_AUTO_CREATE)) return null
             val text = withTimeoutOrNull(wait) { answer.await() }?.let(::tidy)?.ifEmpty { null }; closed = true
-            prefs(c).edit().apply { if (text == null) putInt("fails", prefs(c).getInt("fails", 0) + 1) else { putInt("fails", 0); putInt("seconds", ((System.currentTimeMillis() - from) / 1000).toInt().coerceAtLeast(1)) } }.apply()
+            prefs(c).edit().apply { if (text == null) { if (left == gone) putInt("fails", prefs(c).getInt("fails", 0) + 1) } else { putInt("fails", 0); putInt("seconds", ((System.currentTimeMillis() - from) / 1000).toInt().coerceAtLeast(1)) } }.apply()
             return text
         } finally { runCatching { c.unbindService(link) }; if (!closed) answer.cancel() }
     }

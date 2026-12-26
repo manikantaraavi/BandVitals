@@ -62,7 +62,10 @@ object Coach {
     private val NUMBER = Regex("\\d+(?:[.:,]\\d+)*")
     private val MEASURED = Regex("(\\d+(?:[.:,]\\d+)*)\\s*(%|[A-Za-z]+)")
     /** Numbers written as words can't be checked, so they aren't taken. */
-    private val SPELLED = Regex("\\b(ten|eleven|twelve|\\w+teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand)\\b", RegexOption.IGNORE_CASE)
+    private val SPELLED = Regex("\\b(two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\\w+teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|one (?=hour|minute|night|day|week|step|point|percent))\\b", RegexOption.IGNORE_CASE)
+    /** A score and its number: "recovery is 58", but not "recovery after 7 hours". */
+    private val SCORED = Regex("\\b(recovery|sleep score|effort)\\b[^\\d.,;]{0,25}(\\d+)(?![\\d.:,]*\\d|\\s*(?:h|hours?|hrs?|mins?|minutes?|bpm|ms|steps?|nights?|days?|weeks?|am|pm)\\b)", RegexOption.IGNORE_CASE)
+    private val HOURS = Regex("\\d+ h (\\d\\d)\\b")
     private val UNITS = mapOf("h" to "h", "hour" to "h", "hours" to "h", "hr" to "h", "hrs" to "h", "min" to "min", "mins" to "min", "minute" to "min", "minutes" to "min", "%" to "%", "percent" to "%", "bpm" to "bpm", "beats" to "bpm",
         "ms" to "ms", "step" to "steps", "steps" to "steps", "point" to "points", "points" to "points", "am" to "am", "pm" to "pm", "night" to "nights", "nights" to "nights", "day" to "days", "days" to "days", "week" to "weeks", "weeks" to "weeks")
     /**
@@ -72,8 +75,10 @@ object Coach {
     fun acceptable(text: String, facts: List<String>): Boolean {
         fun nums(s: String) = NUMBER.findAll(s).map { it.value.replace(",", "") }.toSet()
         fun units(s: String) = MEASURED.findAll(s).mapNotNull { m -> UNITS[m.groupValues[2].lowercase()]?.let { m.groupValues[1].replace(",", "") to it } }.toSet()
-        val all = facts.joinToString(" ")
-        return text.length in 30..600 && nums(all).containsAll(nums(text)) && units(all).containsAll(units(text)) && !SPELLED.containsMatchIn(text) && !Regex("\\b(I|I'm|I've|my|me)\\b").containsMatchIn(text.replace('’', '\'')) &&
+        fun scores(s: String) = SCORED.findAll(s).map { it.groupValues[1].lowercase() to it.groupValues[2] }.toSet()
+        // "6 h 40" may also be told as "6 hours 40 minutes".
+        val all = facts.joinToString(" "); val known = units(all) + HOURS.findAll(all).map { it.groupValues[1] to "min" }
+        return text.length in 30..600 && nums(all).containsAll(nums(text)) && known.containsAll(units(text)) && scores(all).containsAll(scores(text)) && !SPELLED.containsMatchIn(text) && !Regex("\\b(I|I'm|I've|my|me)\\b").containsMatchIn(text.replace('’', '\'')) &&
             listOf("doctor", "diagnos", "disease", "illness", "medical", "medication", "disorder", "infection").none { text.contains(it, ignoreCase = true) }
     }
 
@@ -81,10 +86,12 @@ object Coach {
         "Facts:\n" + facts.joinToString("\n") { "- $it" } + "\n\nWrite 2 or 3 short, warm, simple sentences to the person, then one practical tip for " + (if (slot == Slot.MORNING) "today" else "tonight") + ". " +
         "Use only these facts. Do not add any other numbers, and write numbers as digits exactly as given. Do not mention health conditions, causes or medicine. Plain text, no headings, no emoji."
 
-    /** The phone's own model first, then one you picked. Null when neither gives an answer that is safe to show. Only while the app is open. */
+    /** Asks the models you allow, in order. Null when none gives an answer that is safe to show. Only while the app is open. */
     suspend fun write(c: Context, facts: List<String>, slot: Slot, busy: () -> Unit): String? =
-        (try { nano(facts, slot, busy) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Throwable) { null })
-            ?: LocalAi.ask(c, prompt(facts, slot))?.takeIf { acceptable(it, facts) }
+        LocalAi.order(LocalAi.writer(c)).firstNotNullOfOrNull { w ->
+            if (w == LocalAi.Writer.FILE) LocalAi.ask(c, prompt(facts, slot))?.takeIf { acceptable(it, facts) }
+            else try { nano(facts, slot, busy) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Throwable) { null }
+        }
     /** Whether this phone comes with Gemini Nano: true, false, or null when it could be fetched by the phone. */
     suspend fun nanoReady(): Boolean? = try { Generation.getClient().let { m -> try { when (m.checkStatus()) { FeatureStatus.AVAILABLE -> true; FeatureStatus.DOWNLOADABLE, FeatureStatus.DOWNLOADING -> null; else -> false } } finally { m.close() } } }
         catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Throwable) { false }
