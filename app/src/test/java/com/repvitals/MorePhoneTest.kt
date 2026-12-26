@@ -81,7 +81,7 @@ class OldAndroidTest {
 
 internal fun fillDays(c: Context) {
     val t = LocalDate.now(); val r = java.util.Random(4)
-    Store(c).save(Saved(profile = Profile(LocalDate.of(1995, 5, 5), true, 178.0, 76.0, 8.0), history = (0L..40L).associate { t.minusDays(it) to mapOf(Metric.SLEEP to 6.6 + r.nextDouble() * 1.8, Metric.DEEP to 1.2, Metric.REM to 1.5, Metric.AWAKE to .4, Metric.BED to -1.0 + r.nextDouble(), Metric.WAKE to 6.8,
+    Store(c).save(Saved(profile = Profile(LocalDate.of(1995, 5, 5), true, 178.0, 76.0, 8.0), history = (0L..40L).associate { val asleep = 6.6 + r.nextDouble() * 1.8; val bed = -1.0 + r.nextDouble(); t.minusDays(it) to mapOf(Metric.SLEEP to asleep, Metric.DEEP to 1.2, Metric.REM to 1.5, Metric.AWAKE to .4, Metric.BED to bed, Metric.WAKE to bed + asleep + .4,
         Metric.RHR to 54.0 + r.nextInt(6), Metric.HRV to 55.0 + r.nextInt(20), Metric.RESP to 14.5, Metric.STEPS to 5000.0 + r.nextInt(6000), Metric.TRIMP to 40.0 + r.nextInt(60)) }))
     Journal(c).let { j -> (1L..14L).forEach { d -> if (d % 2 == 0L) j.toggle(t.minusDays(d), Habit.COFFEE) else j.none(t.minusDays(d)) } }
 }
