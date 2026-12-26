@@ -25,9 +25,9 @@ object Scoring {
         days.filterKeys { it in from..to }.values.mapNotNull { it[m] }
 
     private fun z(value: Double, base: List<Double>, minSd: Double): Double {
-        val mean = base.average()
-        val sd = sqrt(base.sumOf { (it - mean) * (it - mean) } / (base.size - 1))
-        return ((value - mean) / maxOf(sd, minSd)).coerceIn(-3.0, 3.0)
+        // The middle and the usual distance from it: one wrong reading must not hide an illness for the next 30 days.
+        val mid = Insights.median(base); val sd = 1.4826 * Insights.median(base.map { abs(it - mid) })
+        return ((value - mid) / maxOf(sd, minSd)).coerceIn(-3.0, 3.0)
     }
 
     /** The 30 nights before. A zero is a failed reading, and one would spoil the whole HRV baseline. */
@@ -52,12 +52,13 @@ object Scoring {
         day[Metric.HRV]?.let { v ->
             val b = base(days, Metric.HRV, date)
             if (v > 0 && b.size >= MIN_BASELINE_DAYS)
-                add("HRV", .50, z(ln(v), b.map { ln(it) }, .08), "${v.f(0)} ms, usual ${exp(b.map { ln(it) }.average()).f(0)}")
+                add("HRV", .50, z(ln(v), b.map { ln(it) }, .08), "${v.f(0)} ms, usual ${Insights.median(b).f(0)}")
         }
         day[Metric.RHR]?.let { v ->
             val b = base(days, Metric.RHR, date)
-            if (b.size >= MIN_BASELINE_DAYS)
-                add("Resting HR", .22, -z(v, b, 1.5), "${v.f(0)} bpm, usual ${b.average().f(0)}")
+            // Without HRV the pulse is the only sign of strain, so it counts for more when it is up.
+            if (v > 0 && b.size >= MIN_BASELINE_DAYS)
+                add("Resting HR", if (weighted.isEmpty() && v > Insights.median(b)) .40 else .22, -z(v, b, 1.5), "${v.f(0)} bpm, usual ${Insights.median(b).f(0)}")
         }
         if (weighted.isEmpty()) return null
         // 72 is a middling night on this scale. The upper limit keeps a good sleep score alone from making an ordinary morning "ready".
@@ -72,6 +73,12 @@ object Scoring {
         val note = listOfNotNull("no HRV".takeIf { !hasHrv && (day[Metric.HRV] ?: 0.0) <= 0 }, "HRV still learning".takeIf { (day[Metric.HRV] ?: 0.0) > 0 && hrvNights < 10 }, "still learning".takeIf { !hasHrv && base(days, Metric.RHR, date).size < 10 }).joinToString(", ")
         return Score(Math.round(toScore(total * 1.3)).toInt().coerceIn(1, 99), parts, note.ifEmpty { null })
     }
+
+    /** What each part added to a usual day's 60, or took from it. Rounded so that they add up to the score. */
+    fun points(s: Score): List<Pair<Part, Int>> { val sum = s.parts.sumOf { it.impact }; val gap = s.value - 60
+        val raw = s.parts.map { if (abs(sum) < .03) it.impact * 34 else it.impact / sum * gap }; val out = raw.map { Math.round(it).toInt() }.toMutableList()
+        val rest = gap - out.sum(); if (abs(sum) >= .03 && rest != 0) raw.indices.maxBy { (raw[it] - out[it]) * rest }.let { out[it] += rest }
+        return s.parts.zip(out) }
 
     private fun toScore(z: Double) = 100 / (1 + exp(-(1.1 * z + 0.4)))
 
@@ -187,7 +194,7 @@ object Scoring {
         avg(Metric.RHR)?.let { add("Resting heart rate", "avg ${it.f(0)} bpm, neutral at 60 or below", maxOf(it - 60, 0.0) / 10 * ln(1.09)) } // Slope: Zhang 2016. Ours is a sleeping pulse, lower than the waking one studied, so a low one earns no years
         // The middle day, not the average: days when band and phone stayed at home would drag an average down. Today is unfinished.
         history(days, Metric.STEPS, from, date.minusDays(1)).takeIf { it.size >= MIN_AGE_DAYS }?.let(Insights::median)?.let {
-            add("Steps", "typically ${it.f(0)} a day, reference 7000", ln(interp(STEP_HAZARD, minOf(it, if (age >= 60) 8000.0 else 10000.0)) / interp(STEP_HAZARD, 7000.0)))
+            add("Steps", "typically ${it.f(0)} a day, reference 7000", ln(interp(STEP_HAZARD, minOf(it, interp(listOf(55.0 to 10000.0, 65.0 to 8000.0), age))) / interp(STEP_HAZARD, 7000.0)))
         }
         avg(Metric.SLEEP)?.let { night -> // Yin 2017: U-shaped around 7 h; 7-8 h treated as ideal
             // Naps can fill up a short night, as in the sleep score, but never count as too much sleep.

@@ -26,6 +26,12 @@ object Findings {
         val out = all.filter { it.second >= .6 }.sortedByDescending { it.second }
         return if (all.size >= 3 && all.map { it.second }.average() >= .5 && out.size >= 2) out.take(3).map { it.first } else null
     }
+    /** The night's recording may have stopped early: no pulse for an hour or more right after "waking". */
+    fun cut(bins: List<Double?>?, day: Map<Metric, Double>, need: Double, over: Boolean): Boolean { val woke = ((day[Metric.WAKE] ?: return false) * 12).toInt()
+        return bins != null && (day[Metric.SLEEP] ?: 99.0) < need - 2 && gaps(bins, over).any { it.first in woke - 1..woke + 3 && it.last - it.first >= 12 } }
+    /** Every day as a line of comma-separated values: the scores, then each reading. Empty means not recorded. */
+    fun table(days: Days, need: Double): String = (listOf(listOf("Date", "Recovery", "Sleep score", "Effort") + Metric.entries.map { it.label.replace(",", "") + if (it.unit.isEmpty()) "" else " (${it.unit})" }) +
+        days.toSortedMap().map { (d, v) -> listOf(d.toString(), Scoring.recovery(days, d, need)?.value, Scoring.sleep(days, d, need)?.value, Scoring.effort(v)?.value) + Metric.entries.map { m -> v[m]?.f(maxOf(m.decimals, 0)) } }).joinToString("\r\n") { l -> l.joinToString(",") { it?.toString() ?: "" } } + "\r\n"
     data class Active(val from: Int, val minutes: Int, val bpm: Double)
     /** Stretches of 15 minutes or more at half your heart-rate reserve or higher, since waking. [bins] are five minutes each. */
     fun active(bins: List<Double?>, rest: Double, maxHr: Double, wake: Double?): List<Active> {
@@ -75,7 +81,7 @@ object Findings {
         return "Recovery is back up from ${now.first.value} to ${now.second.value}, mostly from ${if (main == "HRV") main else main.lowercase().replace("hr", "heart rate")}." + if (past.size >= 6) " It rose the next morning after ${past.count(::up)} of your last ${past.size} low days." else ""
     }
 
-    private val BEST = listOf(Metric.HRV to 2.0, Metric.RHR to 1.0, Metric.SLEEP to .25, Metric.DEEP to .17)
+    private val BEST = listOf(Metric.HRV to 2.0, Metric.RHR to 1.0, Metric.SLEEP to .25) // no deep sleep: wrist estimates of it are too rough for a record
     private fun record(days: Days, need: Double, d: LocalDate): Triple<Metric, Double, Int>? = BEST.mapNotNull { (m, edge) ->
         fun v(x: LocalDate) = days[x]?.get(m)?.let { if (m == Metric.RHR) -it else if (m == Metric.SLEEP) minOf(it, need + 1) else it }
         val now = v(d) ?: return@mapNotNull null
@@ -142,7 +148,7 @@ object Findings {
         }
         Scoring.sleep(days, d, need)?.takeIf { it.parts.size >= 2 }?.let { s -> val low = s.parts.maxBy { it.of - it.impact }
             add("Why this sleep score?" to if (low.of - low.impact < 3) "Your score is ${s.value}, and no part cost you much." else "Your score is ${s.value}. The weakest part was ${low.name.lowercase()} (${low.detail}).") }
-        day[Metric.RHR]?.let { v -> Insights.usual(days, Metric.RHR, d)?.let { u -> add("Is my heart rate usual?" to "${v.f(0)} bpm at rest is ${if (Math.round(v) > Math.round(u.endInclusive)) "above" else if (Math.round(v) < Math.round(u.start)) "below" else "inside"} your usual ${u.start.f(0)} to ${u.endInclusive.f(0)} bpm.") } }
+        day[Metric.RHR]?.let { v -> Insights.usual(days, Metric.RHR, d)?.let { u -> add("Is my heart rate usual?" to "${v.f(0)} bpm at rest is ${Insights.side(Metric.RHR, v, u).let { if (it > 0) "above" else if (it < 0) "below" else "inside" }} your usual ${u.start.f(0)} to ${u.endInclusive.f(0)} bpm.") } }
         days.filterKeys { it > d.minusDays(30) && it <= d }.filterValues { it.recorded() }.takeIf { it.size >= 10 }?.let { n ->
             val b = n.maxBy { (_, v) -> minOf(v.getValue(Metric.SLEEP), need) + v.getValue(Metric.SLEEP) / (v.getValue(Metric.SLEEP) + v.getValue(Metric.AWAKE)) }
             add("My best night this month?" to "The night before ${b.key.format(DAY)}: ${hm(b.value.getValue(Metric.SLEEP))} asleep, from ${clock(b.value.getValue(Metric.BED))} to ${clock(b.value.getValue(Metric.WAKE))}. Based on ${n.size} nights.")

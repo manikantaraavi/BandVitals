@@ -7,6 +7,11 @@ import java.time.LocalDate
 import kotlin.math.abs
 
 class ScoringTest {
+    @Test fun theNightTheClocksGoBack() {
+        val ny = java.time.ZoneId.of("America/New_York"); val d = LocalDate.of(2026, 11, 1); val a = d.atStartOfDay(ny).toEpochSecond(); fun i(n: Int, v: Long) = RepProtocol.int(n, v)
+        val n = RepProtocol.decodeSleep(reply(d, RepProtocol.M_SLEEP, i(2, 1) + i(3, a) + i(4, a + 25200) + i(10, 1080) + i(11, 14400) + i(12, 4320) + i(13, 5400)), ny)
+        assertNotNull(n); assertEquals(6.7, n!!.values.getValue(Metric.SLEEP), .01); assertEquals(.3, n.values[Metric.AWAKE] ?: 0.0, .01)
+    }
     private val t0 = LocalDate.of(2026, 12, 24)
     private fun usualDays() = (1L..40L).associate { t0.minusDays(it) to mapOf(Metric.RHR to 54.0 + it % 3, Metric.HRV to 95.0 + it % 7, Metric.RESP to 15.0 + it % 2 * .4, Metric.SLEEP to 7.2, Metric.AWAKE to .3, Metric.BED to -1.0, Metric.WAKE to 6.5, Metric.STEPS to 5000.0 + 100 * it) }
 

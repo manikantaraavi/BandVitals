@@ -19,6 +19,21 @@ object Insights {
     fun lyingStill(bpm: List<Double>, rest: Double, max: Double) = bpm.isNotEmpty() && bpm.average() < rest + .25 * (max - rest)
     /** Your resting heart rate that day, else the middle of the 30 days before, else 60. */
     fun restFor(days: Days, d: LocalDate): Double = days[d]?.get(Metric.RHR) ?: values(days, Metric.RHR, d.minusDays(30), d.minusDays(1)).takeIf { it.size >= 3 }?.let(::median) ?: 60.0
+    /** Days to judge the resting pulse by: what you typed or shared, and fresh nights where nothing else is known. */
+    fun rests(fresh: Days, known: Days): Days = (fresh.keys + known.keys).associateWith { d -> (known[d]?.get(Metric.RHR) ?: fresh[d]?.get(Metric.RHR))?.let { mapOf(Metric.RHR to it) }.orEmpty() }
+    /** 1 above your usual range, -1 below, 0 inside. By the numbers as shown, so the page never says two things about one reading. */
+    fun side(m: Metric, v: Double, u: ClosedFloatingPointRange<Double>): Int { fun r(x: Double) = x.f(m.decimals).toDouble()
+        return if (r(v) > r(u.endInclusive) && m != Metric.SPO2) 1 else if (r(v) < r(u.start)) -1 else 0 }
+    /** Too little sleep for a hard day, naps included, whatever the score says. The share is this app's own choice. */
+    fun shortNight(day: Map<Metric, Double>, need: Double) = day[Metric.SLEEP]?.let { it + (day[Metric.NAP] ?: 0.0) < .6 * need } == true
+    /** Minutes of raised pulse in the 7 days up to [d], in stretches of 10 minutes or more after waking: from 40% of the way to your highest pulse, and double from 60%. */
+    fun activeWeek(pulse: Map<LocalDate, List<Double?>>, days: Days, p: Profile, d: LocalDate): Int? {
+        val l = (0L..6L).map { d.minusDays(it) }.filter { it in pulse }; if (l.size < 4) return null
+        return l.sumOf { x -> val rest = restFor(days, x); val top = p.maxHr(x); val bins = pulse.getValue(x)
+            fun share(i: Int) = bins[i]?.let { (it - rest) / (top - rest) } ?: 0.0
+            val on = bins.indices.filter { it / 12.0 >= (days[x]?.get(Metric.WAKE) ?: 0.0) && share(it) >= .4 }
+            on.filter { it - 1 in on || it + 1 in on }.sumOf { if (share(it) >= .6) 10 else 5 } }
+    }
     /** True once tonight's [bed] has gone by. After 4 am the next night is meant. */
     fun tooLate(bed: Double, now: java.time.LocalTime = java.time.LocalTime.now()) = (now.hour + now.minute / 60.0).let { if (it < 4) it else it - 24 } >= bed
 
@@ -78,13 +93,14 @@ object Insights {
     fun effortTarget(days: Days, p: Profile, date: LocalDate, recovery: Int?): Target? {
         recovery ?: return null
         // Several vitals leaning towards strain ask for a light day, whatever the score says.
-        val easy = Findings.together(days, date) != null
+        val easy = Findings.together(days, date) != null || shortNight(days[date].orEmpty(), p.sleepNeedH)
         val past = values(days, Metric.TRIMP, date.minusDays(28), date.minusDays(1)).map { 100 * (1 - exp(-it / 120)) }
         if (past.size < 14) return null
         val (a, b) = when { easy || recovery < 34 -> .1 to .35; recovery >= 67 -> .6 to .9; else -> .35 to .65 }
         // After quiet weeks the target would shrink to nothing and count as reached before you move.
         val light = easy || recovery < 34
-        val lo = percentile(past, a).coerceAtLeast(if (light) 0.0 else 10.0); val hi = percentile(past, b).coerceAtLeast(if (light) 10.0 else 20.0)
+        // A light day only has an upper end: on an active person's scale the lowest usual day is still a workout.
+        val lo = if (light) 0.0 else percentile(past, a).coerceAtLeast(10.0); val hi = percentile(past, b).coerceAtLeast(if (light) 10.0 else 20.0)
         val left = (-120 * ln(1 - minOf(lo, 99.0) / 100) - (days[date]?.get(Metric.TRIMP) ?: 0.0)).coerceAtLeast(0.0)
         val (k, e) = if (p.male) .64 to 1.92 else .86 to 1.67
         val rest = restFor(days, date)

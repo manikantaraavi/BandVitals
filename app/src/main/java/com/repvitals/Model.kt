@@ -46,7 +46,8 @@ data class Profile(
     val weightKg: Double,
     val sleepNeedH: Double = 8.0,
 ) {
-    fun age(on: LocalDate): Double = ChronoUnit.DAYS.between(birth, on) / 365.25
+    /** Whole years turn on the birthday itself. */
+    fun age(on: LocalDate): Double { val y = ChronoUnit.YEARS.between(birth, on); return y + (ChronoUnit.DAYS.between(birth.plusYears(y), on) / 365.25).coerceIn(0.0, .999) }
     val bmi: Double get() = weightKg / ((heightCm / 100) * (heightCm / 100))
     fun maxHr(on: LocalDate): Double = 208 - 0.7 * age(on) // Tanaka 2001
 }

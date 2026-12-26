@@ -26,8 +26,10 @@ object Coach {
     enum class Slot(val title: String) { MORNING("Your morning"), EVENING("Your evening") }
     fun slot(now: LocalDateTime = LocalDateTime.now()) = if (now.hour in 4..16) Slot.MORNING else Slot.EVENING
 
-    /** Plain sentences, most important first. Empty when there is nothing to say yet. */
-    fun facts(days: Days, p: Profile, date: LocalDate, slot: Slot, now: java.time.LocalTime = java.time.LocalTime.now()): List<String> {
+    /** You said so yourself this morning, which outranks any score. */
+    fun unwell(log: DayLog, journal: Journal, d: LocalDate) = (log.data.feel[d] ?: 3) <= 2 || Habit.UNWELL in journal.days[d].orEmpty()
+    /** Plain sentences, most important first. [cut]: the band stopped recording during the night. Empty when there is nothing to say yet. */
+    fun facts(days: Days, p: Profile, date: LocalDate, slot: Slot, now: java.time.LocalTime = java.time.LocalTime.now(), unwell: Boolean = false, cut: Boolean = false): List<String> {
         val day = days[date].orEmpty(); val out = mutableListOf<String>()
         val recovery = Scoring.recovery(days, date, p.sleepNeedH)
         val target = Insights.effortTarget(days, p, date, recovery?.value)
@@ -38,20 +40,22 @@ object Coach {
             val score = Scoring.sleep(days, date, p.sleepNeedH)
             out += "You slept ${hm(night)}" + (if (nap > 0) " and napped ${hm(nap)}" else "") + (score?.let { ", a sleep score of ${it.value}." } ?: ".")
             val drifting = Findings.togetherText(days, date)?.also { out += it }
-            if (p.sleepNeedH - sleep > .5) out += "That is ${hm(p.sleepNeedH - sleep)} less than your need."
+            val short = !cut && Insights.shortNight(day, p.sleepNeedH)
+            if (cut) out += "The band stopped recording around ${clock(day[Metric.WAKE] ?: 0.0)}, so you may have slept longer."
+            else if (p.sleepNeedH - sleep > .5) out += "That is ${hm(p.sleepNeedH - sleep)} less than your need."
             if (drifting != null) recovery?.let { out += "Recovery is ${it.value}." }
-            else recovery?.let { out += "Recovery is ${it.value}: " + when { it.value >= 67 -> "ready for a harder day."; it.value >= 34 -> "normal for you, so train as planned."; else -> "take it easier today." } }
+            else recovery?.let { out += "Recovery is ${it.value}: " + when { it.value < 34 -> "take it easier today."; unwell -> "but you don't feel well, so take it easier today."; short -> "but you slept very little, so keep today light."; it.value >= 67 -> "ready for a harder day."; else -> "normal for you, so train as planned." } }
             val odd = listOf(Metric.RHR, Metric.HRV, Metric.RESP, Metric.SKIN_TEMP).mapNotNull { m ->
                 val v = day[m] ?: return@mapNotNull null; val u = Insights.usual(days, m, date) ?: return@mapNotNull null
                 val name = m.label.substringBefore(" (").let { if (m == Metric.HRV) it else it.lowercase() }
-                if (v > u.endInclusive) "Your $name (${m.show(v)}) is above your usual range." else if (v < u.start) "Your $name (${m.show(v)}) is below your usual range." else null
+                val side = Insights.side(m, v, u); if (side > 0) "Your $name (${m.show(v)}) is above your usual range." else if (side < 0) "Your $name (${m.show(v)}) is below your usual range." else null
             }
             if (drifting == null) out += odd.take(2)
             out += Findings.morning(days, p.sleepNeedH, date)
-            target?.takeIf { it.minutes > 3 && drifting == null }?.let { out += "Aim for an effort of ${it.low} to ${it.high} today, about ${it.minutes} minutes near ${it.bpm} bpm." }
+            target?.takeIf { it.low > 0 && it.minutes > 3 && drifting == null && !unwell }?.let { out += "Aim for an effort of ${it.low} to ${it.high} today, about ${it.minutes} minutes near ${it.bpm} bpm." }
         } else {
             day[Metric.STEPS]?.let { s -> out += "You have walked ${steps(s)} steps today" + if (s < Goals.steps) ", ${steps(Goals.steps - s)} short of ${steps(Goals.steps.toDouble())}." else ", past ${steps(Goals.steps.toDouble())}." }
-            Scoring.effort(day)?.let { e -> out += "Effort is ${e.value} so far" + (target?.let { if (e.value < it.low) ", under today's target of ${it.low} to ${it.high}." else if (e.value > it.high) ", above today's target of ${it.low} to ${it.high}." else ", inside today's target." } ?: ".") }
+            Scoring.effort(day)?.let { e -> out += "Effort is ${e.value} so far" + (target?.let { if (it.low <= 0 || unwell) (if (e.value > it.high) ", more than the ${it.high} that suits a light day." else ", fine for a light day.") else if (e.value < it.low) ", under today's target of ${it.low} to ${it.high}." else if (e.value > it.high) ", above today's target of ${it.low} to ${it.high}." else ", inside today's target." } ?: ".") }
             if (out.isEmpty() && bed == null) return emptyList()
             bed?.let { out += if (Insights.tooLate(it, now)) "Try to sleep as soon as you can." else "Try to be asleep by ${clock(it)}." }
             debt?.takeIf { it.hours >= 1 }?.let { out += "You are ${hm(it.hours)} behind on sleep over ${it.nights} nights." }
@@ -59,6 +63,8 @@ object Coach {
         return out
     }
 
+    private val EASY = Regex("go easy|take it easier|keep today light|light day"); private val PUSH = Regex("\\b(hard|harder|push|intense|workout|train|training|challenge|charged)\\b", RegexOption.IGNORE_CASE)
+    private val SICK = Regex("\\b(sick|ill|flu|fever|virus|a cold)\\b", RegexOption.IGNORE_CASE)
     private val NUMBER = Regex("\\d+(?:[.:,]\\d+)*")
     private val MEASURED = Regex("(\\d+(?:[.:,]\\d+)*)\\s*(%|[A-Za-z]+)")
     /** Numbers written as words can't be checked, so they aren't taken. */
@@ -78,6 +84,8 @@ object Coach {
         fun scores(s: String) = SCORED.findAll(s).map { it.groupValues[1].lowercase() to it.groupValues[2] }.toSet()
         // "6 h 40" may also be told as "6 hours 40 minutes".
         val all = facts.joinToString(" "); val known = units(all) + HOURS.findAll(all).map { it.groupValues[1] to "min" }
+        // Small models like to cheer people on, also when the facts say to rest.
+        if (EASY.containsMatchIn(all) && PUSH.containsMatchIn(text) || SICK.containsMatchIn(text)) return false
         return text.length in 30..600 && nums(all).containsAll(nums(text)) && known.containsAll(units(text)) && scores(all).containsAll(scores(text)) && !SPELLED.containsMatchIn(text) && !Regex("\\b(I|I'm|I've|my|me)\\b").containsMatchIn(text.replace('’', '\'')) &&
             listOf("doctor", "diagnos", "disease", "illness", "medical", "medication", "disorder", "infection").none { text.contains(it, ignoreCase = true) }
     }
@@ -116,14 +124,16 @@ object Coach {
     fun forget(c: Context) = prefs(c).edit().remove("facts").remove("text").apply()
     fun clear(c: Context) { prefs(c).edit().clear().apply(); alarms(c).let { am -> Slot.entries.forEach { am.cancel(intent(c, it)) } } }
 
-    fun allowed(c: Context) = Build.VERSION.SDK_INT < 33 || c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    fun allowed(c: Context) = (Build.VERSION.SDK_INT < 33 || c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) && c.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
 
+    /** Half an hour after waking, an hour when that was before 7. */
+    fun stillNight(wake: Double?, now: java.time.LocalTime) = if (wake == null) now.hour < 7 else now.hour + now.minute / 60.0 < wake + if (now.hour < 7) 1.0 else .5
     /** Once per slot per day. */
-    fun notify(c: Context, days: Days, p: Profile, slot: Slot, date: LocalDate = LocalDate.now(), battery: Int? = null) {
+    fun notify(c: Context, days: Days, p: Profile, slot: Slot, date: LocalDate = LocalDate.now(), battery: Int? = null, cut: Boolean = false) {
         if (!allowed(c) || prefs(c).getString("sent_$slot", null) == date.toString()) return
-        val low = battery?.takeIf { slot == Slot.EVENING && it <= 25 && Nudge.sent(c, Nudge.Kind.CHARGE) != date.toString() }?.let { "Your band's battery is at $it%. Charge it before bed." }
+        val low = battery?.takeIf { slot == Slot.EVENING && it <= 25 && Nudge.on(c, Nudge.Kind.CHARGE) && Nudge.sent(c, Nudge.Kind.CHARGE) != date.toString() }?.let { "Your band's battery is at $it%. Charge it before bed." }
         Goals.load(c)
-        val facts = (listOfNotNull(low) + facts(days, p, date, slot).take(3)).ifEmpty { return } // the battery line must not push out the bedtime
+        val facts = (listOfNotNull(low) + facts(days, p, date, slot, unwell = unwell(DayLog(c), Journal(c), date), cut = cut).take(3)).ifEmpty { return } // the battery line must not push out the bedtime
         val nm = c.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("insights", "Daily insights", NotificationManager.IMPORTANCE_DEFAULT))
         val open = PendingIntent.getActivity(c, 0, Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
