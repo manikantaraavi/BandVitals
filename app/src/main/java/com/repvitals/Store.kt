@@ -53,6 +53,8 @@ data class Saved(
     private fun sleepSource(d: LocalDate): Map<Metric, Double> {
         val b = band[d].orEmpty()
         val others = listOf(synced[d].orEmpty(), history[d].orEmpty())
+        // Without stages for every part, the end of the band's night is an estimate. A shared night with stages that goes on for longer is better.
+        if (Metric.SLEEP in b && Metric.DEEP !in b) others.firstOrNull { o -> Metric.DEEP in o && Metric.AWAKE in o && (o[Metric.WAKE] ?: -99.0) > (b[Metric.WAKE] ?: 99.0) + .05 && (o[Metric.BED] ?: 99.0) <= (b[Metric.BED] ?: -99.0) + .5 && o.getValue(Metric.SLEEP) > b.getValue(Metric.SLEEP) }?.let { return it }
         return if (Metric.SLEEP in b && Metric.AWAKE in b && others.none { isNap(it, b) }) b
             else (others + b).firstOrNull { Metric.SLEEP in it }.orEmpty()
     }

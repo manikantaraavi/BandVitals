@@ -44,6 +44,24 @@ class BrokenNightTest {
         one(day(-19 to breath(t.minusDays(1), 22.0 to 24.0), 19 to breath(t, 0.0 to 3.0, 4.75 to 6.0)), 6.25)
         one(day(-19 to breath(t.minusDays(1), 22.0 to 24.0), 19 to breath(t, 0.0 to 4.0), 16 to nap(5.0, 6.0)))
     }
+    @Test fun thePulseShowsWhereItReallyEnds() {
+        // Asleep 4:25 to 5:25, but the breathing readings stop at 5:05. The pulse rises on getting up.
+        fun pulse(up: Double) = replyBytes(t, 2, sub(3, ByteArray(2880) { i -> val h = i / 120.0; (if (h < 4.0 || h >= 4.42 && h < up) 54 else 72).toByte() }))
+        val rec = 15 to sleep(-2.0, 4.0); val b = 19 to breath(t, 0.0 to 4.0, 4.42 to 5.08)
+        assertEquals(5.42, day(rec, b, 2 to pulse(5.42)).getValue(Metric.WAKE), .06); assertEquals("up at once", 5.08, day(rec, b, 2 to pulse(5.08)).getValue(Metric.WAKE), .09)
+        assertEquals("never more than 20 minutes are added", 5.42, day(rec, b, 2 to pulse(9.0)).getValue(Metric.WAKE), .06)
+        val v = day(15 to sleep(-2.0, 4.3), b, 2 to pulse(5.42)); assertEquals("never into the recorded part", 6.3 * .95 + 1.0, v.getValue(Metric.SLEEP), .1)
+    }
+    @Test fun aNapEntryThatRunsIntoTheRecordStillCounts() {
+        val v = day(15 to sleep(-2.0, 4.08), 16 to nap(4.0, 5.42), 19 to breath(t, 0.0 to 4.0, 4.42 to 5.08)); assertEquals("the band's own end", 5.42, v.getValue(Metric.WAKE), .01); assertEquals(6.08 * .95 + 1.33, v.getValue(Metric.SLEEP), .03); assertFalse(Metric.NAP in v)
+        assertEquals("the same nap twice still counts once", 1.0, day(15 to sleep(-2.0, 6.0), 15 to sleep(14.0, 15.05), 16 to nap(14.0, 15.1)).getValue(Metric.NAP), .06)
+        assertTrue(RepProtocol.outline(RepProtocol.decodeSeries(nap(4.0, 5.42))!!).startsWith("entry (1: 1, 2: "))
+    }
+    @Test fun aFullerSharedNightWins() {
+        val part = mapOf(Metric.SLEEP to 5.15, Metric.AWAKE to .6, Metric.BED to -.67, Metric.WAKE to 5.08); val shared = mapOf(Metric.SLEEP to 5.6, Metric.AWAKE to .5, Metric.DEEP to 1.0, Metric.REM to 1.0, Metric.BED to -.67, Metric.WAKE to 5.42)
+        fun wake(b: Map<Metric, Double>, o: Map<Metric, Double>) = Saved(band = mapOf(t to b), synced = mapOf(t to o)).merged().getValue(t).getValue(Metric.WAKE)
+        assertEquals(5.42, wake(part, shared), 0.0); assertEquals("a complete band night stays", 5.08, wake(part + mapOf(Metric.DEEP to 1.0, Metric.REM to 1.0), shared), 0.0); assertEquals("no stages, no proof", 5.08, wake(part, shared - Metric.DEEP), 0.0)
+    }
     @Test fun aSyncInTheMiddleNeverShortensTheNight() {
         one(day(15 to sleep(-2.0, 4.0), 15 to sleep(-2.0, 6.0)), 7.6) // the band extends its record
         one(day(15 to sleep(-2.0, 6.0), 15 to sleep(3.0, 6.0)), 7.6) // and later sends only the end of it

@@ -330,7 +330,14 @@ object RepProtocol {
     /** Each night with all its parts, and the naps. */
     fun sleeps(all: List<Series>, zone: ZoneId): Pair<Map<LocalDate, List<Part>>, List<Nap>> {
         val parts = mutableListOf<Part>()
-        fun add(p: Part) { if (parts.none { it.start < p.end && p.start < it.end }) parts += p }
+        // One that runs a little into another keeps the part of it that is its own, if that is 15 minutes or more.
+        fun add(p: Part) {
+            val over = parts.filter { it.start < p.end && p.start < it.end }; if (over.isEmpty()) { parts += p; return }
+            val a = p.start to over.minOf { it.start }; val b = over.maxOf { it.end } to p.end
+            fun min(r: Pair<LocalDateTime, LocalDateTime>) = java.time.Duration.between(r.first, r.second).toMinutes()
+            val own = if (min(a) > min(b)) a else b; if (min(own) < 15 || parts.any { it.start < own.second && own.first < it.end }) return
+            parts += Part(own.first, own.second, mapOf(Metric.SLEEP to minOf(p.hours, min(own) / 60.0)), null)
+        }
         // The same sleep can be held twice, once from a sync in the middle of it. The longest one counts.
         all.filter { it.metric == M_SLEEP }.mapNotNull { s -> decodeSleep(s, s.zone ?: zone)?.let { Part(it.start, it.end, it.values, s) } }.sortedByDescending { it.hours }.forEach(::add)
         all.filter { it.metric == M_NAP }.flatMap { decodeNaps(it, it.zone ?: zone) }.sortedByDescending { it.hours }.forEach { add(Part(it.start, it.end, mapOf(Metric.SLEEP to it.hours), null)) }
@@ -341,10 +348,15 @@ object RepProtocol {
         val used = nights.values.flatten().toSet()
         // Read in the middle of the night, or cleared by NoiseFit, the record can lack a part that the breathing still shows.
         val breath = runs(all.filter { it.metric == M_BREATH }.flatMap { slots(it) }.filter { it.second in 5..40 }.map { it.first }.sorted(), 5)
+        val hr = all.filter { it.metric == M_HR }.flatMap { slots(it) }.filter { it.second in 25..240 }.sortedBy { it.first }
         nights.values.forEach { n ->
-            val free = breath.flatMap { r -> parts.fold(listOf(r)) { l, p -> l.flatMap { (a, b) -> if (b <= p.start || a >= p.end) listOf(a to b) else listOf(a to p.start, p.end to b).filter { it.first < it.second } } } }
+            val near = n.first().start.minusHours(6); val far = n.last().end.plusHours(6)
+            val free = breath.filter { it.first >= near && it.second <= far }.flatMap { r -> parts.fold(listOf(r)) { l, p -> l.flatMap { (a, b) -> if (b <= p.start || a >= p.end) listOf(a to b) else listOf(a to p.start, p.end to b).filter { it.first < it.second } } } }
                 // Breathing that simply runs on after the record needs an hour to count; the edges never match exactly.
                 .filter { (a, b) -> java.time.Duration.between(a, b).toMinutes() >= if (parts.any { it.end == a || it.start == b }) 60 else 20 }
+                // Breathing stops before the sleep does, so the pulse fills in the rest, as it does for naps. It never runs into a recorded part.
+                .let { l -> wholeNaps(l, hr.filter { it.first >= near && it.first < far }, 4) }.map { w -> val mid = w.start.plusSeconds(java.time.Duration.between(w.start, w.end).seconds / 2)
+                    (parts.map { it.end }.filter { it > w.start && it <= mid }.maxOrNull() ?: w.start) to (parts.map { it.start }.filter { it < w.end && it >= mid }.minOrNull() ?: w.end) }
             fun part(r: Pair<LocalDateTime, LocalDateTime>) = Part(r.first, r.second, mapOf(Metric.SLEEP to java.time.Duration.between(r.first, r.second).toMinutes() / 60.0), null)
             while (true) { val r = free.firstOrNull { it.first >= n.last().end && joins(n.last().end, it.first) } ?: break; n.add(part(r)) }
             while (true) { val r = free.lastOrNull { it.second <= n.first().start && joins(it.second, n.first().start) } ?: break; n.add(0, part(r)) }
@@ -370,7 +382,7 @@ object RepProtocol {
     }
 
     /** Joins and lengthens stretches of sleeping [breath] where the pulse stayed as low as it was while asleep. A pulse alone never makes a nap. */
-    fun wholeNaps(breath: List<Pair<LocalDateTime, LocalDateTime>>, hr: List<Pair<LocalDateTime, Int>>): List<Nap> {
+    fun wholeNaps(breath: List<Pair<LocalDateTime, LocalDateTime>>, hr: List<Pair<LocalDateTime, Int>>, late: Int = 3): List<Nap> {
         fun median(a: LocalDateTime, b: LocalDateTime) = hr.filter { it.first >= a && it.first < b }.map { it.second }.sorted().let { if (it.size < 5) null else it[it.size / 2] }
         fun calm(t: LocalDateTime, level: Int?) = level != null && median(t, t.plusMinutes(5))?.let { it <= level + 4 } == true
         val l = mutableListOf<Pair<LocalDateTime, LocalDateTime>>()
@@ -384,15 +396,15 @@ object RepProtocol {
             // The last breathing reading can fall in the minutes of waking up, when the pulse has already jumped.
             val b = if (level != null && end > a.plusMinutes(10) && (median(end.minusMinutes(5), end) ?: 0) > level + 4) end.minusMinutes(5) else end
             var from = a; var to = b
-            // Breathing starts a little after sleep does. More than 15 minutes either way would be a guess.
+            // Breathing starts a little after sleep does. More than 15 minutes either way would be a guess; [late] steps of 5 at the end, where a night may go on for longer.
             repeat(3) { val t = from.minusMinutes(5); if (from == a.minusMinutes(5L * it) && (i == 0 || t >= l[i - 1].second) && calm(t, level)) from = t }
-            repeat(3) { if (to == b.plusMinutes(5L * it) && (i == l.lastIndex || to.plusMinutes(5) <= l[i + 1].first) && calm(to, level)) to = to.plusMinutes(5) }
+            repeat(late) { if (to == b.plusMinutes(5L * it) && (i == l.lastIndex || to.plusMinutes(5) <= l[i + 1].first) && calm(to, level)) to = to.plusMinutes(5) }
             Nap(from, to, java.time.Duration.between(from, to).toMinutes() / 60.0, false)
         }
     }
 
     /** The bare shape of a sleep record, to compare with NoiseFit when a nap is missing. */
-    fun outline(s: Series, zone: ZoneId = ZoneId.systemDefault()): String = s.body.joinToString(", ") { f -> "${f.n}: " + when {
+    fun outline(s: Series, zone: ZoneId = ZoneId.systemDefault()): String = (if (s.metric == M_NAP) s.body.msg(2).orEmpty().mapNotNull { f -> f.b?.let { parse(it) } }.map { "entry (" + outline(Series(s.date, -1, it), zone) + "), " }.joinToString("") else "") + s.body.joinToString(", ") { f -> "${f.n}: " + when {
         f.b != null -> "${f.b.size} bytes"
         f.v in MOMENTS -> java.time.Instant.ofEpochSecond(f.v).atZone(zone).format(java.time.format.DateTimeFormatter.ofPattern("d MMM HH:mm"))
         else -> "${f.v}" } }

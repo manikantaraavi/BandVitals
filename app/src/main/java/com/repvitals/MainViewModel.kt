@@ -159,6 +159,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val (read, words) = Calibrate.days(getApplication(), all, saved, from)
             val sleeps = all.filter { (it.metric == RepProtocol.M_SLEEP || it.metric == RepProtocol.M_NAP) && it.date >= LocalDate.now().minusDays(1) }.map { "${if (it.metric == RepProtocol.M_NAP) "Nap" else "Sleep"} record, ${it.date}: ${RepProtocol.outline(it)}" } +
                 naps.filter { it.start.toLocalDate() >= LocalDate.now().minusDays(1) }.map { "Nap found, ${it.start} to ${it.end}: ${hm(it.hours)}, ${if (it.exact) "from the band's record" else "from breathing only"}" } +
+                RepProtocol.sleeps(all, java.time.ZoneId.systemDefault()).first.filterKeys { it >= LocalDate.now().minusDays(1) }.values.flatten().map { "Night part, ${it.start} to ${it.end}: ${if (it.record != null) "band's sleep record" else "nap list, or breathing and pulse"}" } +
+                listOf(LocalDate.now()).mapNotNull { d -> saved.synced[d]?.let { m -> m[Metric.BED]?.let { b -> m[Metric.WAKE]?.let { w -> "Night shared through Health Connect: ${clock(b)} to ${clock(w)}, ${hm(m[Metric.SLEEP] ?: 0.0)} asleep" } } } } +
                 "Breathing today: " + RepProtocol.slots(all.lastOrNull { it.metric == RepProtocol.M_BREATH && it.date == LocalDate.now() } ?: RepProtocol.Series(LocalDate.now(), RepProtocol.M_BREATH, emptyList())).filter { it.second in 5..40 }.map { it.first.hour }.groupingBy { it }.eachCount().entries.joinToString { "${it.key}h ×${it.value}" }.ifEmpty { "none" }
             Triple(words + unconfirmed(all) + sleeps, read, phoneSteps.unworn(timedSteps, all, from, repRaw.stepsRead()))
         }
