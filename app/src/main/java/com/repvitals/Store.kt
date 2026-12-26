@@ -1,0 +1,132 @@
+package com.repvitals
+
+import android.content.Context
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.time.LocalDate
+
+data class Saved(
+    val profile: Profile? = null,
+    val synced: Days = emptyMap(),
+    val manual: Days = emptyMap(),
+    /** Training load recorded in this app's own live sessions. */
+    val live: Days = emptyMap(),
+    /** Read directly from the Noise REP. */
+    val band: Days = emptyMap(),
+    val bandAddress: String? = null,
+    /** Past days imported from a file. */
+    val history: Days = emptyMap(),
+    /** Phone steps taken while the band wasn't worn. */
+    val phone: Days = emptyMap(),
+    /** Every step the phone counted, worn or not. */
+    val phoneAll: Days = emptyMap(),
+) {
+    private fun Days.steps(d: LocalDate) = this[d]?.get(Metric.STEPS) ?: 0.0
+    private fun bandSteps(d: LocalDate) = maxOf(band.steps(d), history.steps(d))
+    private fun allSteps(d: LocalDate) = maxOf(bandSteps(d) + phone.steps(d), phoneAll.steps(d), synced.steps(d))
+    /**
+     * Adds what the band and phone reported. [final] is false while Health Connect hasn't answered: the phone's earlier extra is
+     * then kept, minus whatever the band has since caught up on, so a walk is never counted twice.
+     */
+    fun with(read: Days, steps: PhoneDays, final: Boolean): Saved {
+        val next = copy(band = band + read.mapValues { (d, v) ->
+            val old = band[d].orEmpty()
+            val new = if (isNap(old, v)) v - SLEEP_SET + (Metric.NAP to maxOf(v.getValue(Metric.SLEEP), v[Metric.NAP] ?: 0.0)) else if (Metric.AWAKE in old && Metric.AWAKE !in v) v - SLEEP_SET else v // keep the full record over an estimate
+            // A full reading that no longer has a load, HRV or nap for the day replaces the older one that did.
+            (if (v.size > 1) old - (setOf(Metric.TRIMP, Metric.HRV, Metric.NAP) - v.keys) else old) + new.mapValues { (m, x) -> if (m == Metric.STEPS) maxOf(x, old[m] ?: 0.0) else x }
+        })
+        val kept = phone.mapValues { (d, m) -> m + (Metric.STEPS to (bandSteps(d) + (m[Metric.STEPS] ?: 0.0) - next.bandSteps(d)).coerceAtLeast(0.0)) }
+        return next.copy(phone = if (final) phone + steps.extra else steps.extra + kept,
+            phoneAll = phoneAll + steps.total.mapValues { (d, m) -> if (final) m else mapOf(Metric.STEPS to maxOf(phoneAll.steps(d), m[Metric.STEPS] ?: 0.0)) })
+    }
+    /** The part of the day's steps that the band didn't count. */
+    fun fromPhone(d: LocalDate) = if (Metric.STEPS in manual[d].orEmpty()) 0.0 else (maxOf(bandSteps(d) + phone.steps(d), phoneAll.steps(d)) - bandSteps(d))
+
+    /** The band's own sleep record is best, then any other recorded sleep; a band value without awake time is only an estimate. */
+    private fun sleepSource(d: LocalDate): Map<Metric, Double> {
+        val b = band[d].orEmpty()
+        val others = listOf(synced[d].orEmpty(), history[d].orEmpty())
+        return if (Metric.SLEEP in b && Metric.AWAKE in b && others.none { isNap(it, b) }) b
+            else (others + b).firstOrNull { Metric.SLEEP in it }.orEmpty()
+    }
+    fun sleepIsEstimate(d: LocalDate) = Metric.SLEEP !in manual[d].orEmpty() && Metric.SLEEP in band[d].orEmpty() &&
+        sleepSource(d) === band[d] && Metric.AWAKE !in band[d].orEmpty()
+
+    /** Manual entries win, then the band itself, then Health Connect, then imported history. Live load and synced load may cover the same workout, so take the larger. */
+    fun merged(): Days = (synced.keys + band.keys + manual.keys + live.keys + history.keys + phone.keys + phoneAll.keys).associateWith { d ->
+        val s = (history[d].orEmpty() + synced[d].orEmpty() + band[d].orEmpty()).toMutableMap()
+        // The band's HRV only stands in where NoiseFit's own value is missing.
+        (history[d]?.get(Metric.HRV) ?: synced[d]?.get(Metric.HRV))?.let { s[Metric.HRV] = it }
+        // Never mix one source's sleep total with another's stages.
+        s -= SLEEP_SET
+        // The same nap may come from two places, so take the longer, never the sum.
+        (listOf(synced, history, band).mapNotNull { it[d]?.get(Metric.NAP) } + listOfNotNull(band[d]?.takeIf { b -> isNap(sleepSource(d), b) }?.get(Metric.SLEEP))).maxOrNull()?.let { s[Metric.NAP] = it }
+        s += sleepSource(d).filterKeys { it in SLEEP_SET }
+        // Health Connect may already include the phone's steps, so the largest honest total wins and nothing is added twice.
+        allSteps(d).let { if (it > 0) s[Metric.STEPS] = it }
+        live[d].orEmpty().forEach { (m, v) -> s[m] = maxOf(v, s[m] ?: 0.0) }
+        val m = manual[d].orEmpty()
+        // A hand-entered sleep time makes the synced stage breakdown inconsistent, so drop it.
+        if (Metric.SLEEP in m) s -= setOf(Metric.DEEP, Metric.REM, Metric.AWAKE)
+        s + m
+    }
+}
+
+/** One private JSON file. App data is excluded from cloud backup and there is no network access. */
+class Store(context: Context) {
+    private val file = File(context.filesDir, "vitals.json")
+
+    fun load(): Saved {
+        if (!file.exists()) return Saved()
+        val o = JSONObject(file.readText())
+        return Saved(
+            profile(o),
+            days(o, "synced"), days(o, "manual"), days(o, "live"), days(o, "band"),
+            if (o.has("bandAddress")) o.getString("bandAddress") else null,
+            days(o, "history"), days(o, "phone"), days(o, "phoneAll"),
+        )
+    }
+
+    private fun profile(o: JSONObject) = o.optJSONObject("profile")?.let {
+        Profile(LocalDate.parse(it.getString("birth")), it.getBoolean("male"), it.getDouble("height"), it.getDouble("weight"), it.getDouble("need"))
+    }
+
+    /** Reads an import file: {"repVitals":1, "profile":{...optional}, "days":{"2026-12-01":{"RHR":53,...}}}. */
+    fun parseImport(text: String): Pair<Profile?, Days> {
+        val o = JSONObject(text)
+        require(o.optInt("repVitals") == 1) { "This isn't a Rep Vitals data file" }
+        val today = LocalDate.now()
+        return profile(o) to days(o, "days").filterKeys { it <= today }.mapValues { (_, v) -> v.filter { (m, x) -> x in m.min..m.max } }.filterValues { it.isNotEmpty() }
+    }
+
+    @Synchronized
+    fun save(s: Saved) {
+        val o = JSONObject()
+        s.profile?.let {
+            o.put("profile", JSONObject().put("birth", it.birth.toString()).put("male", it.male)
+                .put("height", it.heightCm).put("weight", it.weightKg).put("need", it.sleepNeedH))
+        }
+        o.put("synced", json(s.synced)).put("manual", json(s.manual)).put("live", json(s.live)).put("band", json(s.band)).put("history", json(s.history)).put("phone", json(s.phone)).put("phoneAll", json(s.phoneAll))
+        s.bandAddress?.let { o.put("bandAddress", it) }
+        // Write a full copy, then swap it in, so a crash mid-save can't corrupt the existing data.
+        val tmp = File(file.path + ".tmp")
+        FileOutputStream(tmp).use { it.write(o.toString().toByteArray()); it.fd.sync() }
+        Files.move(tmp.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+    }
+
+    private fun json(d: Days) = JSONObject().also { root ->
+        d.forEach { (date, m) -> root.put(date.toString(), JSONObject().also { j -> m.forEach { (k, v) -> j.put(k.name, v) } }) }
+    }
+
+    private fun days(o: JSONObject, key: String): Days {
+        val root = o.optJSONObject(key) ?: return emptyMap()
+        return root.keys().asSequence().associate { d ->
+            val j = root.getJSONObject(d)
+            LocalDate.parse(d) to Metric.entries.filter { j.has(it.name) }.associateWith { j.getDouble(it.name) }
+        }
+    }
+}

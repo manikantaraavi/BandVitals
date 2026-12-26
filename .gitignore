@@ -1,0 +1,16 @@
+.gradle/
+.kotlin/
+build/
+local.properties
+*.apk
+
+# Private: health history, band dumps and working notes
+rep-vitals-history.json
+*.zip
+notes/
+
+# Tools on this computer
+.agents/
+.claude/
+.hallmark/
+skills-lock.json

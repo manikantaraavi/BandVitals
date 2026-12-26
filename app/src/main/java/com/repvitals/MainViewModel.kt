@@ -1,0 +1,352 @@
+package com.repvitals
+
+import android.app.Application
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.LocalDate
+
+enum class Mode(val word: String) { PHONE("Same as phone"), LIGHT("Light"), DARK("Dark") }
+
+/** A real pulse wavers. The band goes on sending its last number when it's off the wrist, so an unchanging one isn't live. */
+class PulseCheck {
+    enum class State { NEW, LIVE, STUCK }
+    private var last: Int? = null; private var since = 0L; private var moved = false
+    fun add(bpm: Int, now: Long): State {
+        if (last != null && bpm != last) moved = true
+        if (bpm != last) { last = bpm; since = now }
+        val stuck = now - since > 90_000
+        if (stuck) moved = false
+        return if (stuck) State.STUCK else if (moved) State.LIVE else State.NEW
+    }
+}
+
+data class Live(
+    val samples: List<Pair<Long, Double>> = emptyList(),
+    val rr: List<Double> = emptyList(),
+    val running: Boolean = false,
+) {
+    val seconds: Long get() = if (samples.size < 2) 0 else (samples.last().first - samples.first().first) / 1000
+}
+
+class MainViewModel(app: Application) : AndroidViewModel(app) {
+    private val store = Store(app)
+    private val health = HealthSource(app)
+    val ble = BleBand(app)
+    private val rep = RepBand(app)
+    private val repRaw = RepRaw(app)
+    private val phoneSteps = PhoneSteps(app)
+    private var liveJob: Job? = null
+    private var lastRepTry = 0L
+    private var timedSteps = emptyList<StepSpan>()
+    private var timedReady = false
+    private var bandJob: Job? = null
+    private var syncJob: Job? = null
+    /** When the band last answered, in milliseconds. */
+    var lastRead by mutableStateOf<Long?>(null); private set
+    /** Five-minute average heart rate per stored day, null where there was no reading. */
+    var pulse by mutableStateOf<Map<LocalDate, List<Double?>>>(emptyMap()); private set
+    /** The daily note: its text, and whether the phone's model wrote it. */
+    var note by mutableStateOf<Pair<String, Boolean>?>(null); private set
+    var noteBusy by mutableStateOf<String?>(null); private set
+    private var noteFacts = emptyList<String>()
+    private var noteAt = 0L
+    private var noteSlot: Coach.Slot? = null
+    val notificationsAllowed get() = Coach.allowed(getApplication())
+    fun notificationsGranted() = Coach.schedule(getApplication())
+
+    fun refreshNote() {
+        val p = saved.profile ?: return
+        val slot = Coach.slot()
+        val facts = Coach.facts(days, p, LocalDate.now(), slot)
+        if (facts == noteFacts) return
+        // Live steps change every few seconds: don't have the model rewrite the note each time.
+        val now = System.currentTimeMillis()
+        if (repLive && note != null && slot == noteSlot && now - noteAt < 20 * 60_000) return
+        noteAt = now; noteSlot = slot
+        noteFacts = facts
+        if (facts.isEmpty()) { note = null; return }
+        val old = Coach.saved(getApplication(), facts)
+        note = (old ?: facts.take(4).joinToString(" ")) to (old != null)
+        if (old != null) return
+        viewModelScope.launch {
+            // Any problem with the model just leaves the plain note in place.
+            val text = try { noteBusy = "Writing…"; Coach.write(facts, slot) { noteBusy = "Getting your phone's AI model ready…" } }
+                catch (e: CancellationException) { throw e } catch (e: Throwable) { null } finally { noteBusy = null }
+            if (text != null && facts == noteFacts) { Coach.save(getApplication(), facts, text); note = text to true }
+        }
+    }
+
+    /** The screen a widget asked for. */
+    var goTo by mutableStateOf<Int?>(null)
+    private fun refreshWidgets() { viewModelScope.launch(Dispatchers.Default) { runCatching { Widgets.refresh(getApplication()) } } }
+
+    val bluetoothOn get() = lowEnergyReady(getApplication())
+    val phoneStepsAllowed get() = phoneSteps.allowed()
+
+    var saved by mutableStateOf(Saved()); private set
+    var days by mutableStateOf<Days>(emptyMap()); private set
+    var sources by mutableStateOf<List<SourceRow>>(emptyList()); private set
+    var syncing by mutableStateOf(false); private set
+    var message by mutableStateOf<String?>(null)
+    var connected by mutableStateOf(false); private set
+    /** What the band connection is doing now, or null when idle. */
+    /** The band's battery now, and its history. */
+    var battery by mutableStateOf<RepProtocol.Battery?>(null); private set
+    var batteryAt by mutableStateOf<Long?>(null); private set
+    var power by mutableStateOf(Power(emptyList())); private set
+    /** Naps the band itself recorded, with their times. */
+    var naps by mutableStateOf<List<RepProtocol.Nap>>(emptyList()); private set
+    /** What the band knows beyond the scores, by day. */
+    class Extras(val nights: Map<LocalDate, RepProtocol.NightDetail> = emptyMap(), val sports: List<RepProtocol.Sport> = emptyList(), val moved: Map<LocalDate, RepProtocol.Moved> = emptyMap(),
+        val energy: Map<LocalDate, List<Pair<java.time.LocalDateTime, Int>>> = emptyMap(), val stress: Map<LocalDate, List<Pair<java.time.LocalDateTime, Int>>> = emptyMap())
+    var extras by mutableStateOf(Extras()); private set
+    /** How much of the band has been read, 0 to 1. Null until reading starts. */
+    var repProgress by mutableStateOf<Float?>(null); private set
+    var repStep by mutableStateOf<String?>(null); private set
+    var repReport by mutableStateOf<RepReport?>(null); private set
+    var repUnconfirmed by mutableStateOf<List<String>>(emptyList()); private set
+    var repBpm by mutableStateOf<Int?>(null); private set
+    var live by mutableStateOf(Live()); private set
+    val healthAvailable = runCatching { health.available() }.getOrDefault(false)
+
+    init {
+        try { apply(store.load()) }
+        catch (e: Exception) { message = "Couldn't read saved data: ${e.message}" }
+        ble.onBeat = ::onBeat
+        // Picks up what the background reads collected while the app was closed.
+        if (saved.profile != null && (saved.bandAddress != null || phoneSteps.allowed())) { RepJob.schedule(app); viewModelScope.launch { decodeBand() } }
+    }
+
+    private val looks = app.getSharedPreferences("look", android.content.Context.MODE_PRIVATE)
+    var mode by mutableStateOf(Mode.entries.firstOrNull { it.name == looks.getString("mode", null) } ?: Mode.PHONE); private set
+    fun pickMode(m: Mode) { mode = m; looks.edit().putString("mode", m.name).apply(); refreshWidgets() }
+
+    /** Turns the saved band replies into daily readings. */
+    private suspend fun decodeBand() {
+        val profile = saved.profile ?: return
+        val decoded = withContext(Dispatchers.Default) {
+            val from = LocalDate.now().minusDays(30)
+            val all = repRaw.load(from)
+            runCatching { phoneSteps.sample() }
+            power = Power.of(all, repRaw); repRaw.batteryLog().lastOrNull()?.let { battery = it.second; batteryAt = it.first }
+            fun line(m: Int) = all.filter { it.metric == m }.associate { s -> s.date to RepProtocol.slots(s).filter { it.second in 1..100 } }.filterValues { it.size >= 2 }
+            extras = Extras(RepProtocol.nights(all), RepProtocol.sports(all), all.filter { it.metric == RepProtocol.M_ACTIVITY }.associate { it.date to RepProtocol.moved(it) }, line(RepProtocol.M_21), line(RepProtocol.M_STRESS))
+            naps = mutableListOf<RepProtocol.Nap>().also { RepProtocol.daily(all, null, found = it) }
+            pulse = all.filter { it.metric == RepProtocol.M_HR }.associate { s ->
+                val bins = RepProtocol.slots(s).filter { it.second in 25..240 }.groupBy({ (it.first.hour * 60 + it.first.minute) / 5 }, { it.second })
+                s.date to List(288) { bins[it]?.average() }
+            }
+            val (read, words) = Calibrate.days(getApplication(), all, saved)
+            val sleeps = all.filter { (it.metric == RepProtocol.M_SLEEP || it.metric == RepProtocol.M_NAP) && it.date >= LocalDate.now().minusDays(1) }.map { "${if (it.metric == RepProtocol.M_NAP) "Nap" else "Sleep"} record, ${it.date}: ${RepProtocol.outline(it)}" } +
+                naps.filter { it.start.toLocalDate() >= LocalDate.now().minusDays(1) }.map { "Nap found, ${it.start} to ${it.end}: ${hm(it.hours)}, ${if (it.exact) "from the band's record" else "from breathing only"}" } +
+                "Breathing today: " + RepProtocol.slots(all.lastOrNull { it.metric == RepProtocol.M_BREATH && it.date == LocalDate.now() } ?: RepProtocol.Series(LocalDate.now(), RepProtocol.M_BREATH, emptyList())).filter { it.second in 5..40 }.map { it.first.hour }.groupingBy { it }.eachCount().entries.joinToString { "${it.key}h ×${it.value}" }.ifEmpty { "none" }
+            Triple(words + unconfirmed(all) + sleeps, read, phoneSteps.unworn(timedSteps, all, from, repRaw.stepsRead()))
+        }
+        if (saved.profile != profile) return // changed or deleted meanwhile
+        repUnconfirmed = decoded.first; lastRead = repRaw.lastRead()
+        update(saved.with(decoded.second, decoded.third, timedReady)); refreshWidgets()
+    }
+
+    private fun onBeat(bpm: Int, rr: List<Double>) {
+        if (live.running) live = live.copy(samples = live.samples + (System.currentTimeMillis() to bpm.toDouble()), rr = live.rr + rr)
+    }
+
+    /** Reads the band directly. [quiet] is the automatic read on opening the app: at most every 30 minutes, no error pop-ups. */
+    fun syncBand(quiet: Boolean = false) {
+        if (bandJob?.isActive == true || saved.profile == null) return
+        if (live.running) { if (quiet) startRepLive(auto = true) else message = "Stop the recording first"; return }
+        val now = System.currentTimeMillis()
+        if (quiet && saved.bandAddress == null) return
+        if (quiet && now - lastRepTry < 30 * 60_000) { startRepLive(auto = true); return }
+        lastRepTry = now
+        val before = bandJob; val started = LocalDate.now()
+        bandJob = viewModelScope.launch {
+            var done = false
+            try {
+                before?.join() // a cancelled read may still be letting go of the band
+                // Passing through on the way to another app shouldn't touch the band.
+                if (quiet) delay(1_500)
+                repStep = "Starting…"
+                liveJob?.cancelAndJoin() // one conversation with the band at a time
+                val r = rep.sync(saved.bandAddress, repRaw, all = !quiet, progress = { repProgress = it }) { repStep = it }; done = true
+                repReport = r
+                val today = LocalDate.now()
+                if (saved.profile == null) return@launch // deleted meanwhile
+                // Around midnight the band's total may still be yesterday's.
+                val steps = r.stepsToday?.takeIf { it > 0 && today == started && java.time.LocalTime.now().toSecondOfDay() in 120..86_340 }?.let { mapOf(today to mapOf(Metric.STEPS to it.toDouble())) }.orEmpty()
+                update(saved.copy(bandAddress = r.address).with(steps, PhoneDays(emptyMap(), emptyMap()), false))
+                decodeBand()
+                RepJob.schedule(getApplication())
+                if (!quiet) message = when {
+                    r.clockUnset -> "The band's clock isn't set. Open NoiseFit once, then try again."
+                    r.received.isEmpty() -> "Connected, but the band has no stored readings right now"
+                    else -> "Band readings updated"
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { if (!quiet) message = e.message ?: "Couldn't read the band" }
+            finally { repStep = null; repProgress = null; if (!done) lastRepTry = now - 28 * 60_000 } // out of reach or cut short: soon worth another try
+            if (visible && wantLive && saved.bandAddress != null) startRepLive(auto = true)
+        }
+    }
+
+    /** Series whose meaning the public notes disagree on: shown for comparison, never scored. */
+    private fun unconfirmed(all: List<RepProtocol.Series>): List<String> =
+        listOf(RepProtocol.M_27 to "Series 27 (maybe sleep HRV)", RepProtocol.M_21 to "Series 21 (body battery)").mapNotNull { (m, name) ->
+            val s = all.filter { it.metric == m }.maxByOrNull { it.date } ?: return@mapNotNull null
+            val v = RepProtocol.slots(s).map { it.second }
+            "$name, ${s.date}: " + if (v.isEmpty()) "empty" else "average ${v.average().f(0)}, range ${v.min()}–${v.max()}"
+        }
+
+    /** Live runs by itself while the app is on screen, until the user disconnects. */
+    private var wantLive = true
+    var visible = false; private set
+    /** Progress of the live link, or null once readings arrive. */
+    var liveStep by mutableStateOf<String?>(null); private set
+    private var stepsDecoded = 0L
+    private val pulseCheck = PulseCheck()
+    var repPulse by mutableStateOf(PulseCheck.State.NEW); private set
+    /** How sure the number is, in plain words. */
+    val pulseWords get() = when { repBpm == null -> liveStep ?: "Waiting for a pulse. Keep the band snug on your wrist."; repPulse == PulseCheck.State.LIVE -> "Live from your band"
+        repPulse == PulseCheck.State.NEW -> "Latest from your band, checking that it's live"; else -> "The band's last reading, not live. Is it on your wrist?" }
+    /** The last ten minutes of live readings: when, and beats per minute. */
+    var trace by mutableStateOf<List<Pair<Long, Int>>>(emptyList()); private set
+
+    /** [auto] keeps trying quietly when the band is out of reach; a tap reports the problem instead. */
+    fun startRepLive(auto: Boolean = false) {
+        if (!auto) wantLive = true
+        if (!wantLive || (repStep != null && bandJob?.isActive == true) || liveJob?.isActive == true || saved.profile == null) return
+        liveJob = viewModelScope.launch {
+            try {
+                // Passing through on the way to another app shouldn't touch the band.
+                if (auto) delay(1_500)
+                while (true) {
+                    stepsDecoded = 0L
+                    var worked = false; var busy = false
+                    try { rep.live(saved.bandAddress, { liveStep = it }, { b -> repRaw.saveBattery(b); battery = b; batteryAt = System.currentTimeMillis() }) { hr, steps -> worked = true; liveStep = null; onReport(hr, steps) } }
+                    catch (e: CancellationException) { throw e }
+                    catch (e: RepBusy) { busy = true }
+                    catch (e: Exception) { if (!auto && !worked) { message = e.message ?: "Lost the band"; return@launch } }
+                    repBpm = null; liveStep = if (busy) "Your band is being read. Live follows in a moment." else "Out of reach. Trying again soon."
+                    delay(if (busy) 3_000 else 30_000)
+                }
+            } finally { liveStep = null; repBpm = null }
+        }
+    }
+
+    /** [hr] is null when the pulse is gone and -1 when this report just didn't carry one. */
+    private fun onReport(hr: Int?, steps: Int?) {
+        if (hr == null) repBpm = null else if (hr > 0) { val t = System.currentTimeMillis(); repBpm = hr; repPulse = pulseCheck.add(hr, t); if (repPulse != PulseCheck.State.STUCK) { onBeat(hr, emptyList()); trace = trace.filter { it.first > t - 600_000 } + (t to hr) } }
+        val clock = java.time.LocalTime.now()
+        // Around midnight the band's total may still be yesterday's.
+        if (steps == null || steps <= 0 || saved.profile == null || clock.toSecondOfDay() !in 120..86_340) return
+        val now = System.currentTimeMillis(); val today = LocalDate.now()
+        val changed = saved.band[today]?.get(Metric.STEPS)?.let { steps > it } ?: true
+        // An unchanged total says nothing new: the band may be off, and then the phone's steps since it last moved do count.
+        if (changed) repRaw.markSteps()
+        if (changed) update(saved.with(mapOf(today to mapOf(Metric.STEPS to steps.toDouble())), PhoneDays(emptyMap(), emptyMap()), false))
+        // Work out the phone's share again, so steps it added earlier aren't counted on top of the band's new total.
+        if (stepsDecoded == 0L || now - stepsDecoded > (if (changed) 60_000 else 120_000)) { stepsDecoded = now; viewModelScope.launch { decodeBand() } }
+    }
+
+    val repLive get() = liveJob?.isActive == true
+    fun stopRepLive() { wantLive = false; liveJob?.cancel() }
+    /** The day being lived; an app left open overnight must not stay on yesterday. */
+    var today by mutableStateOf(LocalDate.now()); private set
+    /** The day every tab shows. It moves on with midnight unless an earlier day was picked. */
+    var date by mutableStateOf(LocalDate.now())
+    fun shown() { visible = true; val d = LocalDate.now(); if (d != today) { if (date == today) date = d; today = d } }
+    /** Off screen the band is released, so NoiseFit can use it. A recording keeps it, and [turning] the phone changes nothing. */
+    fun hidden(turning: Boolean = false) { if (turning) return; if (visible) refreshWidgets(); visible = false; if (!live.running) { bandJob?.cancel(); liveJob?.cancel() } }
+
+    private fun apply(s: Saved) { saved = s; days = s.merged() }
+    private fun update(s: Saved) {
+        apply(s)
+        try { store.save(s) } catch (e: Exception) { message = "Couldn't save: ${e.message}" }
+    }
+
+    fun sync() {
+        // No profile means first run or just after "Delete all data": don't import anything yet.
+        if (syncing || saved.profile == null) return
+        if (!healthAvailable) { if (!timedReady) { timedReady = true; viewModelScope.launch { decodeBand() } }; return }
+        syncing = true
+        syncJob = viewModelScope.launch {
+            try {
+                connected = health.granted().isNotEmpty()
+                if (connected) {
+                    val r = withContext(Dispatchers.Default) { health.sync(saved.profile) }
+                    sources = r.sources
+                    timedSteps = r.phoneSteps; timedReady = true
+                    // Loads worked out by older rules must not outlive the rule.
+                    update(saved.copy(synced = saved.synced.mapValues { (d, m) -> if (d >= LocalDate.now().minusDays(35)) m - Metric.TRIMP else m } + r.days))
+                    decodeBand()
+                }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { message = "Sync failed: ${e.message}" }
+            finally { syncing = false; if (!timedReady) { timedReady = true; if (!connected) decodeBand() } }
+        }
+    }
+
+    fun phoneStepsGranted() { RepJob.schedule(getApplication()); viewModelScope.launch { decodeBand() } }
+
+    fun setProfile(p: Profile) { update(saved.copy(profile = p)); if (saved.bandAddress != null) viewModelScope.launch { decodeBand() }; sync() }
+
+    /** Adds past days (and optionally your details) from a file. Newer readings from the band still win. */
+    fun importFile(uri: android.net.Uri) = viewModelScope.launch {
+        try {
+            val (p, d) = withContext(Dispatchers.IO) {
+                store.parseImport(getApplication<Application>().contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() })
+            }
+            update(saved.copy(history = saved.history + d))
+            if (p != null) setProfile(p)
+            message = "Added ${d.size} days" + if (p != null) " and your details" else ""
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { message = "Couldn't import: ${e.message}" }
+    }
+
+    /** Replaces the manual values for a day; metrics left out fall back to synced data. */
+    fun setManual(date: LocalDate, values: Map<Metric, Double>) =
+        update(saved.copy(manual = if (values.isEmpty()) saved.manual - date else saved.manual + (date to values)))
+
+    /** Your own nap time for a day; null goes back to what the band or NoiseFit gave. */
+    fun setNap(date: LocalDate, hours: Double?) = setManual(date, saved.manual[date].orEmpty().let { if (hours == null) it - Metric.NAP else it + (Metric.NAP to hours) })
+
+    fun startLive() { live = Live(running = true); LiveService.start(getApplication()) }
+    fun stopLive() { live = live.copy(running = false); LiveService.stop(getApplication()) }
+    fun discardLive() { live = Live(); LiveService.stop(getApplication()) }
+
+    fun saveMorningCheck() {
+        val today = LocalDate.now()
+        val v = saved.manual[today].orEmpty().toMutableMap()
+        // A whole night says more than two minutes awake, so a check only fills what the night left empty.
+        val night = days[today].orEmpty().keys - v.keys
+        val rhr = if (Metric.RHR in night) null else percentile(live.samples.map { it.second }, .10)
+        val hrv = if (Metric.HRV in night) null else Scoring.rmssd(live.rr)
+        if (rhr != null) v[Metric.RHR] = rhr
+        if (hrv != null) v[Metric.HRV] = hrv
+        if (rhr != null || hrv != null) setManual(today, v)
+        message = if (rhr == null) (if (hrv != null) "Saved HRV. Resting HR from last night was kept, because it's more reliable." else "Last night's readings were kept, because they're more reliable than a short check.") else if (hrv != null) "Saved resting HR and HRV for today" else "Saved resting HR. This sensor sent no beat-to-beat data, so HRV couldn't be measured."
+        discardLive()
+    }
+
+    fun saveWorkout() {
+        val p = saved.profile ?: return
+        val today = LocalDate.now()
+        val load = Scoring.trimp(live.samples, days[today]?.get(Metric.RHR) ?: 60.0, p.maxHr(today), p.male, capMin = .5)
+        val old = saved.live[today]?.get(Metric.TRIMP) ?: 0.0
+        update(saved.copy(live = saved.live + (today to mapOf(Metric.TRIMP to old + load))))
+        message = "Workout added to today's effort"
+        discardLive()
+    }
+
+    fun deleteAll() { extras = Extras(); battery = null; batteryAt = null; power = Power(emptyList()); naps = emptyList(); Calibrate.clear(getApplication()); bandJob?.cancel(); syncJob?.cancel(); lastRead = null; Coach.clear(getApplication()); note = null; noteFacts = emptyList(); RepJob.cancel(getApplication()); ble.close(); stopRepLive(); repRaw.clear(); phoneSteps.clear(); timedSteps = emptyList(); pulse = emptyMap(); trace = emptyList(); repReport = null; repUnconfirmed = emptyList(); discardLive(); sources = emptyList(); update(Saved()) }
+    override fun onCleared() { LiveService.stop(getApplication()); ble.stopScan(); ble.close() }
+}

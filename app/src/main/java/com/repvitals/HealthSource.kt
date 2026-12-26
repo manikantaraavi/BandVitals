@@ -1,0 +1,175 @@
+package com.repvitals
+
+import android.content.Context
+import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.permission.HealthPermission
+import androidx.health.connect.client.records.*
+import androidx.health.connect.client.request.AggregateGroupByPeriodRequest
+import androidx.health.connect.client.request.ReadRecordsRequest
+import androidx.health.connect.client.time.TimeRangeFilter
+import kotlinx.coroutines.CancellationException
+import java.time.*
+import kotlin.reflect.KClass
+
+/** What Health Connect holds for one data type, and which app wrote it. */
+data class SourceRow(val type: String, val count: Int, val apps: Set<String>, val latest: Instant?, val problem: String? = null)
+data class SyncResult(val days: Days, val sources: List<SourceRow>, val phoneSteps: List<StepSpan>)
+
+class HealthSource(private val context: Context) {
+    companion object {
+        /** Optional extra: without it Health Connect shares only the 30 days before access was given. */
+        const val HISTORY = HealthPermission.PERMISSION_READ_HEALTH_DATA_HISTORY
+        private val TYPES: Map<KClass<out Record>, String> = linkedMapOf(
+            HeartRateRecord::class to "Heart rate",
+            RestingHeartRateRecord::class to "Resting heart rate",
+            HeartRateVariabilityRmssdRecord::class to "HRV",
+            SleepSessionRecord::class to "Sleep",
+            StepsRecord::class to "Steps",
+            ExerciseSessionRecord::class to "Exercise",
+            OxygenSaturationRecord::class to "Blood oxygen",
+            RespiratoryRateRecord::class to "Respiratory rate",
+            Vo2MaxRecord::class to "VO₂ max",
+        )
+        val PERMISSIONS: Set<String> = TYPES.keys.map { HealthPermission.getReadPermission(it) }.toSet()
+        val REQUEST = PERMISSIONS + HISTORY
+    }
+
+    fun available() = HealthConnectClient.getSdkStatus(context) == HealthConnectClient.SDK_AVAILABLE
+    private val client by lazy { HealthConnectClient.getOrCreate(context) }
+    suspend fun granted(): Set<String> = client.permissionController.getGrantedPermissions() intersect PERMISSIONS
+
+    suspend fun sync(profile: Profile?, today: LocalDate = LocalDate.now()): SyncResult {
+        val zone = ZoneId.systemDefault()
+        val first = today.minusDays(if (HISTORY in client.permissionController.getGrantedPermissions()) 89 else 29)
+        // Start 12 h early so the first night's sleep isn't cut in half.
+        val range = TimeRangeFilter.between(first.atStartOfDay(zone).minusHours(12).toInstant(), Instant.now())
+        val granted = granted()
+        val rows = mutableListOf<SourceRow>()
+
+        suspend fun <T : Record> read(type: KClass<T>, time: (T) -> Instant): List<T> {
+            val name = TYPES.getValue(type)
+            if (HealthPermission.getReadPermission(type) !in granted) {
+                rows += SourceRow(name, 0, emptySet(), null, "permission not given"); return emptyList()
+            }
+            return try {
+                val all = mutableListOf<T>()
+                var token: String? = null
+                do {
+                    val r = client.readRecords(ReadRecordsRequest(type, range, pageSize = 5000, pageToken = token))
+                    all += r.records; token = r.pageToken
+                } while (!token.isNullOrEmpty())
+                rows += SourceRow(name, all.size, all.map { it.metadata.dataOrigin.packageName }.toSet(), all.maxOfOrNull(time))
+                all
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { rows += SourceRow(name, 0, emptySet(), null, e.message ?: "read failed"); emptyList() }
+        }
+
+        val days = mutableMapOf<LocalDate, MutableMap<Metric, Double>>()
+        fun put(d: LocalDate, m: Metric, v: Double) { if (d in first..today) days.getOrPut(d) { mutableMapOf() }[m] = v }
+        fun Instant.day() = atZone(zone).toLocalDate()
+
+        val hr = read(HeartRateRecord::class) { it.endTime }
+        val rhr = read(RestingHeartRateRecord::class) { it.time }
+        val hrv = read(HeartRateVariabilityRmssdRecord::class) { it.time }
+        val sleep = distinctSessions(read(SleepSessionRecord::class) { it.endTime }, { it.startTime }, { it.endTime })
+        val steps = read(StepsRecord::class) { it.endTime }
+        val exercise = distinctSessions(read(ExerciseSessionRecord::class) { it.endTime }, { it.startTime }, { it.endTime })
+        val spo2 = read(OxygenSaturationRecord::class) { it.time }
+        val resp = read(RespiratoryRateRecord::class) { it.time }
+        val vo2 = read(Vo2MaxRecord::class) { it.time }
+
+        // Sleep belongs to the day you wake up.
+        val sleepByDay = sleep.groupBy { it.endTime.day() }
+        sleepByDay.forEach { (d, all) ->
+            // The night is the longest sleep with whatever closely follows or precedes it; the rest are naps.
+            val sessions = mainSleep(all, { it.startTime }, { it.endTime })
+            (all - sessions.toSet()).forEach { s ->
+                val h = hours(s.startTime, s.endTime) - s.stages.filter { it.stage in AWAKE_STAGES }.sumOf { hours(it.startTime, it.endTime) }
+                val to = RepProtocol.napDay(s.startTime.atZone(zone).toLocalDateTime())
+                if (h >= .15 && to >= first) days.getOrPut(to) { mutableMapOf() }.let { it[Metric.NAP] = (it[Metric.NAP] ?: 0.0) + h }
+            }
+            var asleep = 0.0; var awake = 0.0; var deep = 0.0; var rem = 0.0; var staged = true
+            sessions.forEach { s ->
+                val awakeH = s.stages.filter { it.stage in AWAKE_STAGES }.sumOf { hours(it.startTime, it.endTime) }
+                asleep += (hours(s.startTime, s.endTime) - awakeH).coerceAtLeast(0.0)
+                awake += awakeH
+                deep += s.stages.filter { it.stage == SleepSessionRecord.STAGE_TYPE_DEEP }.sumOf { hours(it.startTime, it.endTime) }
+                rem += s.stages.filter { it.stage == SleepSessionRecord.STAGE_TYPE_REM }.sumOf { hours(it.startTime, it.endTime) }
+                if (s.stages.isEmpty()) staged = false
+            }
+            put(d, Metric.SLEEP, asleep)
+            // The main sleep sets the bedtime; naps don't.
+            sessions.maxBy { hours(it.startTime, it.endTime) }.let { s -> val start = d.atStartOfDay(zone).toInstant()
+                put(d, Metric.BED, java.time.Duration.between(start, s.startTime).seconds / 3600.0); put(d, Metric.WAKE, java.time.Duration.between(start, s.endTime).seconds / 3600.0) }
+            if (staged) { put(d, Metric.AWAKE, awake); if (deep + rem > 0) { put(d, Metric.DEEP, deep); put(d, Metric.REM, rem) } }
+        }
+
+        /** Average over that day's sleep if any reading falls inside it, else over the whole day. */
+        fun <T> nightly(items: List<T>, m: Metric, time: (T) -> Instant, value: (T) -> Double) {
+            fun inSleep(t: Instant) = sleep.firstOrNull { t >= it.startTime && t <= it.endTime }
+            val night = items.mapNotNull { i -> inSleep(time(i))?.let { it.endTime.day() to value(i) } }.groupBy({ it.first }, { it.second })
+            items.groupBy({ time(it).day() }, value).forEach { (d, v) -> put(d, m, v.average()) }
+            night.forEach { (d, v) -> put(d, m, v.average()) }
+        }
+        // HRV runs lower while awake, so a daytime average would look like bad recovery. Use sleep readings only.
+        hrv.mapNotNull { h -> sleep.firstOrNull { h.time >= it.startTime && h.time <= it.endTime }?.let { it.endTime.day() to h.heartRateVariabilityMillis } }
+            .groupBy({ it.first }, { it.second }).forEach { (d, v) -> put(d, Metric.HRV, v.average()) }
+        nightly(resp, Metric.RESP, { it.time }, { it.rate })
+        nightly(spo2, Metric.SPO2, { it.time }, { it.percentage.value })
+        vo2.groupBy { it.time.day() }.forEach { (d, v) -> put(d, Metric.VO2MAX, v.map { it.vo2MillilitersPerMinuteKilogram }.average()) }
+        exercise.groupBy { it.startTime.day() }.forEach { (d, v) -> put(d, Metric.EXERCISE, v.sumOf { hours(it.startTime, it.endTime) } * 60) }
+
+        // Heart rate: if several apps wrote a day, use only the one with the most samples.
+        val samples = hr.flatMap { r -> r.samples.map { Triple(r.metadata.dataOrigin.packageName, it.time, it.beatsPerMinute.toDouble()) } }
+        fun densest(list: List<Triple<String, Instant, Double>>) =
+            list.groupBy { it.first }.values.maxByOrNull { it.size }.orEmpty().sortedBy { it.second }
+        val hrByDay = samples.groupBy { it.second.day() }.mapValues { densest(it.value) }
+        // Resting HR: the low end during sleep (same definition as the band reader), unless the source app reports one.
+        sleepByDay.forEach { (d, sessions) ->
+            val s = densest(samples.filter { x -> sessions.any { x.second >= it.startTime && x.second <= it.endTime } })
+            if (s.size >= 10) put(d, Metric.RHR, percentile(s.map { it.third }, .10))
+        }
+        rhr.groupBy { it.time.day() }.forEach { (d, v) -> put(d, Metric.RHR, v.map { it.beatsPerMinute.toDouble() }.average()) }
+
+        if (profile != null) hrByDay.forEach { (d, s) ->
+            if (Scoring.enough(s.map { it.second.toEpochMilli() }, d)) put(d, Metric.TRIMP, Scoring.trimp(
+                s.map { it.second.toEpochMilli() to it.third }, days[d]?.get(Metric.RHR) ?: 60.0, profile.maxHr(d), profile.male))
+        }
+
+        // Aggregation lets Health Connect remove phone/band double counting.
+        if (steps.isNotEmpty()) try {
+            client.aggregateGroupByPeriod(AggregateGroupByPeriodRequest(
+                setOf(StepsRecord.COUNT_TOTAL),
+                TimeRangeFilter.between(first.atStartOfDay(), today.plusDays(1).atStartOfDay()), Period.ofDays(1),
+            )).forEach { g -> g.result[StepsRecord.COUNT_TOTAL]?.let { put(g.startTime.toLocalDate(), Metric.STEPS, it.toDouble()) } }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { rows += SourceRow("Step totals", 0, emptySet(), null, e.message ?: "read failed") }
+
+        // One source per day (the most detailed that isn't the band's own app), so two phone apps can't both count.
+        val phone = steps.filter { it.metadata.dataOrigin.packageName != "com.noisefit" }.groupBy { it.endTime.day() }.values.flatMap { d ->
+            d.groupBy { it.metadata.dataOrigin.packageName }.values.maxBy { it.size }
+        }.map { StepSpan(it.startTime.toEpochMilli(), it.endTime.toEpochMilli(), it.count) }
+        return SyncResult(days, rows, phone)
+    }
+}
+
+private val AWAKE_STAGES = setOf(SleepSessionRecord.STAGE_TYPE_AWAKE, SleepSessionRecord.STAGE_TYPE_AWAKE_IN_BED, SleepSessionRecord.STAGE_TYPE_OUT_OF_BED)
+private fun hours(a: Instant, b: Instant) = Duration.between(a, b).toMillis() / 3_600_000.0
+internal fun percentile(v: List<Double>, p: Double) = v.sorted().let { it[((it.size - 1) * p).toInt()] }
+
+/** Two apps can log the same night or workout; keep the longest of any overlapping group. */
+internal fun <T> mainSleep(all: List<T>, start: (T) -> Instant, end: (T) -> Instant): List<T> {
+    val l = all.sortedBy(start); val top = l.indices.maxBy { Duration.between(start(l[it]), end(l[it])) }
+    var a = top; var b = top; val near = Duration.ofHours(2)
+    while (a > 0 && Duration.between(end(l[a - 1]), start(l[a])) <= near) a--
+    while (b < l.lastIndex && Duration.between(end(l[b]), start(l[b + 1])) <= near) b++
+    return l.subList(a, b + 1).toList()
+}
+
+internal fun <T> distinctSessions(all: List<T>, start: (T) -> Instant, end: (T) -> Instant): List<T> {
+    val kept = mutableListOf<T>()
+    all.sortedByDescending { Duration.between(start(it), end(it)) }.forEach { s ->
+        if (kept.none { start(s) < end(it) && end(s) > start(it) }) kept += s
+    }
+    return kept
+}

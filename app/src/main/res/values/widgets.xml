@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w_day">Recovery, sleep, effort and steps</string>
+    <string name="w_recovery">Your recovery score today</string>
+    <string name="w_steps">Band and phone steps, last 7 days</string>
+    <string name="w_sleep">Last night and when to be asleep</string>
+    <string name="w_heart">Today\'s heart rate from your band</string>
+</resources>

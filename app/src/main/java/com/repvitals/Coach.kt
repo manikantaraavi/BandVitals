@@ -1,0 +1,124 @@
+package com.repvitals
+
+import android.Manifest
+import android.app.AlarmManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import com.google.mlkit.genai.common.DownloadStatus
+import com.google.mlkit.genai.common.FeatureStatus
+import com.google.mlkit.genai.prompt.Generation
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+
+/**
+ * A short insight each morning and evening. Fixed rules pick the facts, so it always works. When the phone has
+ * Gemini Nano, that model rewrites the facts in a friendlier way, on the phone, while the app is open.
+ */
+object Coach {
+    enum class Slot(val title: String) { MORNING("Your morning"), EVENING("Your evening") }
+    fun slot(now: LocalDateTime = LocalDateTime.now()) = if (now.hour in 4..16) Slot.MORNING else Slot.EVENING
+
+    /** Plain sentences, most important first. Empty when there is nothing to say yet. */
+    fun facts(days: Days, p: Profile, date: LocalDate, slot: Slot): List<String> {
+        val day = days[date].orEmpty(); val out = mutableListOf<String>()
+        val recovery = Scoring.recovery(days, date, p.sleepNeedH)
+        val target = Insights.effortTarget(days, p, date, recovery?.value)
+        val debt = Insights.sleepDebt(days, p.sleepNeedH, date)
+        val bed = Insights.bedtime(days, debt?.target ?: p.sleepNeedH, date)
+        if (slot == Slot.MORNING) {
+            val sleep = day[Metric.SLEEP] ?: return emptyList()
+            val score = Scoring.sleep(days, date, p.sleepNeedH)
+            out += "You slept ${hm(sleep)}" + (score?.let { ", a sleep score of ${it.value}." } ?: ".")
+            val drifting = Findings.togetherText(days, date)?.also { out += it }
+            if (p.sleepNeedH - sleep > .5) out += "That is ${hm(p.sleepNeedH - sleep)} less than your need."
+            if (drifting != null) recovery?.let { out += "Recovery is ${it.value}." }
+            else recovery?.let { out += "Recovery is ${it.value}: " + when { it.value >= 67 -> "ready for a harder day."; it.value >= 34 -> "normal for you, so train as planned."; else -> "take it easier today." } }
+            val odd = listOf(Metric.RHR, Metric.HRV, Metric.RESP, Metric.SKIN_TEMP).mapNotNull { m ->
+                val v = day[m] ?: return@mapNotNull null; val u = Insights.usual(days, m, date) ?: return@mapNotNull null
+                val name = m.label.substringBefore(" (").let { if (m == Metric.HRV) it else it.lowercase() }
+                if (v > u.endInclusive) "Your $name (${m.show(v)}) is above your usual range." else if (v < u.start) "Your $name (${m.show(v)}) is below your usual range." else null
+            }
+            if (drifting == null) out += odd.take(2)
+            out += Findings.morning(days, p.sleepNeedH, date)
+            target?.takeIf { it.minutes > 3 && drifting == null }?.let { out += "Aim for an effort of ${it.low} to ${it.high} today, about ${it.minutes} minutes near ${it.bpm} bpm." }
+        } else {
+            day[Metric.STEPS]?.let { s -> out += "You have walked ${steps(s)} steps today" + if (s < 7000) ", ${steps(7000 - s)} short of 7,000." else ", past 7,000." }
+            Scoring.effort(day)?.let { e -> out += "Effort is ${e.value} so far" + (target?.let { if (e.value < it.low) ", under today's target of ${it.low} to ${it.high}." else if (e.value > it.high) ", above today's target of ${it.low} to ${it.high}." else ", inside today's target." } ?: ".") }
+            if (out.isEmpty() && bed == null) return emptyList()
+            bed?.let { out += "Try to be asleep by ${clock(it)}." }
+            debt?.takeIf { it.hours >= 1 }?.let { out += "You are ${hm(it.hours)} behind on sleep over ${it.nights} nights." }
+        }
+        return out
+    }
+
+    private val NUMBER = Regex("\\d+(?:[.:,]\\d+)*")
+    /** The model may only repeat numbers it was given, and must stay away from medical talk. */
+    fun acceptable(text: String, facts: List<String>): Boolean {
+        fun nums(s: String) = NUMBER.findAll(s).map { it.value.replace(",", "") }.toSet()
+        return text.length in 30..600 && nums(facts.joinToString(" ")).containsAll(nums(text)) &&
+            listOf("doctor", "diagnos", "disease", "illness", "medical", "medication", "disorder", "infection").none { text.contains(it, ignoreCase = true) }
+    }
+
+    fun prompt(facts: List<String>, slot: Slot) = "You write a short " + (if (slot == Slot.MORNING) "good-morning" else "evening") + " note in a fitness app.\n" +
+        "Facts:\n" + facts.joinToString("\n") { "- $it" } + "\n\nWrite 2 or 3 short, warm, simple sentences to the person, then one practical tip for " + (if (slot == Slot.MORNING) "today" else "tonight") + ". " +
+        "Use only these facts. Do not add any other numbers. Do not mention health conditions, causes or medicine. Plain text, no headings, no emoji."
+
+    /** Null when the phone's model isn't available or its answer isn't safe to show. Only allowed while the app is open. */
+    suspend fun write(facts: List<String>, slot: Slot, busy: () -> Unit): String? {
+        val model = Generation.getClient()
+        try {
+            when (model.checkStatus()) {
+                FeatureStatus.AVAILABLE -> Unit
+                FeatureStatus.DOWNLOADABLE -> { busy(); var ok = false; model.download().collect { if (it is DownloadStatus.DownloadCompleted) ok = true }; if (!ok) return null }
+                else -> return null
+            }
+            return model.generateContent(prompt(facts, slot)).candidates.firstOrNull()?.text?.trim()?.replace("**", "")?.takeIf { acceptable(it, facts) }
+        } finally { model.close() }
+    }
+
+    // ---- Remembering and notifying -------------------------------------------------------
+
+    private fun prefs(c: Context) = c.getSharedPreferences("coach", Context.MODE_PRIVATE)
+    /** Keyed by the facts, so a new reading gets a new note. */
+    fun saved(c: Context, facts: List<String>): String? = prefs(c).let { if (it.getInt("facts", 0) == facts.hashCode()) it.getString("text", null) else null }
+    fun save(c: Context, facts: List<String>, text: String) = prefs(c).edit().putInt("facts", facts.hashCode()).putString("text", text).apply()
+    fun clear(c: Context) { prefs(c).edit().clear().apply(); alarms(c).let { am -> Slot.entries.forEach { am.cancel(intent(c, it)) } } }
+
+    fun allowed(c: Context) = Build.VERSION.SDK_INT < 33 || c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
+    /** Once per slot per day. */
+    fun notify(c: Context, days: Days, p: Profile, slot: Slot, date: LocalDate = LocalDate.now(), battery: Int? = null) {
+        if (!allowed(c) || prefs(c).getString("sent_$slot", null) == date.toString()) return
+        val low = battery?.takeIf { slot == Slot.EVENING && it <= 25 }?.let { "Your band's battery is at $it%. Charge it before bed." }
+        val facts = (listOfNotNull(low) + facts(days, p, date, slot)).ifEmpty { return }
+        val nm = c.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel("insights", "Daily insights", NotificationManager.IMPORTANCE_DEFAULT))
+        val open = PendingIntent.getActivity(c, 0, Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
+        val text = facts.take(3).joinToString(" ")
+        nm.notify(slot.ordinal + 1, Notification.Builder(c, "insights").setSmallIcon(R.drawable.ic_note).setContentTitle(slot.title).setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text)).setContentIntent(open).setAutoCancel(true)
+            .setVisibility(Notification.VISIBILITY_PRIVATE).build())
+        prefs(c).edit().putString("sent_$slot", date.toString()).apply()
+    }
+
+    private fun alarms(c: Context) = c.getSystemService(AlarmManager::class.java)
+    private fun intent(c: Context, s: Slot) = PendingIntent.getBroadcast(c, s.ordinal, Intent(c, CoachAlarm::class.java).setAction(s.name), PendingIntent.FLAG_IMMUTABLE)
+    /** 7:00 for a morning read and 20:15 for the evening note, so it lands before 9 pm. Repeating this only resets the same two alarms. */
+    fun schedule(c: Context) = Slot.entries.forEach { s ->
+        val now = LocalDateTime.now(); val at = LocalDate.now().atTime(if (s == Slot.MORNING) 7 else 20, if (s == Slot.MORNING) 0 else 15)
+        alarms(c).setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, (if (at > now) at else at.plusDays(1)).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(), intent(c, s))
+    }
+}
+
+/** Starts a fresh band read; the job sends the note when it finishes. */
+class CoachAlarm : BroadcastReceiver() {
+    override fun onReceive(c: Context, i: Intent) { Coach.schedule(c); RepJob.now(c, evening = i.action == Coach.Slot.EVENING.name) }
+}

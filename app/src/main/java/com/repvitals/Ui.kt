@@ -1,0 +1,825 @@
+package com.repvitals
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.*
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.semantics.collapse
+import androidx.compose.ui.semantics.expand
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.PermissionController
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import kotlin.math.abs
+
+private const val STEP_GOAL = 7000.0 // the reference the body-age estimate also uses
+
+private class Status(val word: String, val advice: String)
+/** An average day scores about 60, so the middle must not read like a warning. */
+private fun status(v: Int?) = when {
+    v == null -> Status("No score yet", "")
+    v >= 67 -> Status("Ready", "Your body looks ready for a harder day.")
+    v >= 34 -> Status("Normal for you", "Train as planned.")
+    else -> Status("Take it easier", "Keep today light if you can.")
+}
+
+private val TABS = listOf("Today", "Sleep", "Activity", "Trends", "Band")
+
+@Composable
+fun App(vm: MainViewModel) {
+    val light = when (vm.mode) { Mode.PHONE -> !isSystemInDarkTheme(); Mode.LIGHT -> true; Mode.DARK -> false }
+    val context = LocalContext.current
+    // The clock and gesture bar have to stay readable on either background.
+    LaunchedEffect(light) { (context as? MainActivity)?.bars(light) }
+    Look(light) { Screens(vm) }
+}
+
+@Composable
+private fun Screens(vm: MainViewModel) {
+    val profile = vm.saved.profile
+    val snack = remember { SnackbarHostState() }
+    LaunchedEffect(vm.message) { vm.message?.let { snack.showSnackbar(it); vm.message = null } }
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    androidx.activity.compose.BackHandler(profile != null && tab != 0) { tab = 0 }
+    LaunchedEffect(vm.goTo) { vm.goTo?.let { if (profile != null) tab = it; vm.goTo = null } }
+    val wall = rememberGraphicsLayer(); val scene = rememberGraphicsLayer()
+    val (one, two) = when (if (profile == null) 0 else tab) { 0 -> Tone.RECOVERY to Tone.NIGHT; 1 -> Tone.NIGHT to Tone.HEART; 2 -> Tone.MOVE to Tone.HEART; 3 -> Tone.HEART to Tone.NIGHT; else -> Tone.NIGHT to Tone.RECOVERY }
+    CompositionLocalProvider(LocalWall provides wall, LocalScene provides scene) { Scaffold(containerColor = Paper, snackbarHost = { SnackbarHost(snack) { News(it.visuals.message) } }, bottomBar = { if (profile != null) NavBar(tab) { tab = it } }) { pad ->
+        Box(Modifier.fillMaxSize().seenBy(scene)) {
+        Wall(one.c, two.c, Modifier.seenBy(wall))
+        // Each tab keeps its place, and one fades into the next.
+        val places = rememberSaveableStateHolder()
+        AnimatedContent(if (profile == null) -1 else tab, transitionSpec = { fadeIn(tween(170, 40)) togetherWith fadeOut(tween(70)) }) { page -> places.SaveableStateProvider(page) {
+            val scroll = rememberScrollState()
+            Column(Modifier.padding(top = pad.calculateTopPadding()).imePadding().fillMaxSize().verticalScroll(scroll).padding(horizontal = 16.dp).padding(top = 12.dp, bottom = pad.calculateBottomPadding() + 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                if (page < 0 || profile == null) {
+                    if (page >= 0) return@Column
+                    Title("Rep Vitals")
+                    Note("Recovery, effort, sleep and biological age from your Noise REP. Everything stays on this phone.")
+                    ProfileForm(null) { vm.setProfile(it) }
+                } else when (page) {
+                    0 -> Today(vm, profile, scroll) { tab = it }
+                    1 -> SleepScreen(vm, profile)
+                    2 -> ActivityScreen(vm, profile)
+                    3 -> TrendsScreen(vm, profile)
+                    else -> BandScreen(vm, profile)
+                }
+            }
+        } }
+        // The page fades away under the dock, so no half words show below it.
+        if (profile != null) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(pad.calculateBottomPadding()).background(Brush.verticalGradient(0f to Paper.copy(0f), .55f to Paper.copy(.80f), 1f to Paper)))
+        }
+    } }
+}
+
+/** Five plain words; a drop marks where you are and flows to the next tab, its front edge ahead of its back. */
+@Composable
+internal fun NavBar(tab: Int, pick: (Int) -> Unit) = LocalDensity.current.let { d -> CompositionLocalProvider(LocalDensity provides Density(d.density, d.fontScale.coerceAtMost(1.15f))) {
+    var from by remember { mutableIntStateOf(tab) }; val right = tab >= from
+    SideEffect { from = tab }
+    val quick = spring<Float>(.85f, 700f); val slow = spring<Float>(.9f, 220f)
+    var ahead by remember { mutableStateOf(true) }; if (tab != from) ahead = right
+    val start by animateFloatAsState(tab.toFloat(), if (ahead) slow else quick); val end by animateFloatAsState(tab + 1f, if (ahead) quick else slow)
+    val drop = Signal.copy(if (skin.light) .14f else .2f)
+    Row(Modifier.navigationBarsPadding().padding(start = 12.dp, end = 12.dp, bottom = 8.dp).fillMaxWidth().glass(32.dp, floating = true).padding(horizontal = 6.dp).drawBehind {
+        val w = size.width / TABS.size; val gap = 3.dp.toPx(); val wide = ((end - start) - 1).coerceAtLeast(0f)
+        // It thins as it stretches, as a drop would.
+        val h = 40.dp.toPx() / (1 + wide * .35f); val l = start * w + gap
+        drawRoundRect(drop, Offset(l, (size.height - h) / 2), androidx.compose.ui.geometry.Size((end * w - gap - l).coerceAtLeast(h), h), androidx.compose.ui.geometry.CornerRadius(h / 2))
+    }) {
+        TABS.forEachIndexed { i, name -> val touch = remember { MutableInteractionSource() }
+            Box(Modifier.weight(1f).heightIn(min = 60.dp).ring(touch, CircleShape).selectable(tab == i, touch, null, role = Role.Tab) { pick(i) }, Alignment.Center) { Text(name, style = body(15, if (tab == i) Ink else Muted, if (tab == i) 600 else 500), maxLines = 1) }
+        }
+    }
+}}
+
+// ---- Today -------------------------------------------------------------------------------
+
+/** The one thing that moved the score most, in plain words. */
+private fun reason(s: Score): String {
+    val p = s.parts.maxByOrNull { abs(it.impact) } ?: return ""
+    if (abs(p.impact) < .08) return "Everything is close to your usual."
+    val up = p.impact > 0
+    return when (p.name) {
+        "HRV" -> if (up) "Your HRV is above your usual" else "Your HRV is below your usual"
+        "Resting HR" -> if (up) "Your resting heart rate is lower than usual" else "Your resting heart rate is higher than usual"
+        "Sleep" -> if (up) "You slept well" else "Your sleep fell short"
+        else -> "Your breathing rate is different from usual"
+    } + " (${p.detail})."
+}
+
+/** The title with a day before and after. Every tab uses it, so they all show the same day. */
+@Composable
+private fun DayTitle(vm: MainViewModel, name: String?, extra: String? = null) {
+    val date = vm.date; val today = vm.today
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) { Title(name ?: if (date == today) "Today" else date.format(DateTimeFormatter.ofPattern("EEEE")))
+            Note((if (name == null) "" else if (date == today) "Today, " else date.format(DateTimeFormatter.ofPattern("EEEE, "))) + date.format(DateTimeFormatter.ofPattern("d MMMM yyyy")), Muted)
+            if (extra != null) Note(extra, Muted)
+            if (date != today) Link("Back to today") { vm.date = today } }
+        IconButton({ vm.date = date.minusDays(1) }, Modifier.size(48.dp)) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Day before", tint = Ink) }
+        IconButton({ vm.date = date.plusDays(1) }, Modifier.size(48.dp), enabled = date < today) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Day after", tint = if (date < today) Ink else Rule) }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int) -> Unit) {
+    val today = vm.today
+    val date = vm.date
+    var editing by remember { mutableStateOf(false) }
+    val days = vm.days; val day = days[date].orEmpty()
+    LaunchedEffect(editing) { scroll.scrollTo(0) }
+    BackHandler(editing) { editing = false }
+    if (editing) {
+        ManualForm(date, vm.saved.manual[date].orEmpty(), day, { editing = false }) { vm.setManual(date, it + vm.saved.manual[date].orEmpty().filterKeys { m -> m == Metric.NAP }); editing = false }
+        return
+    }
+    val scores = remember(days, date, p) { (30L downTo 0L).map { date.minusDays(it) }.associateWith { Scoring.recovery(days, it, p.sleepNeedH) } }
+    val recovery = scores[date]
+    // Several readings leaning towards strain outrank a good score, so the page never says two things.
+    val st = if (recovery != null && Findings.together(days, date) != null) Status("Take it easier", "But several readings lean the wrong way together, so go easy.") else status(recovery?.value)
+    val sleep = Scoring.sleep(days, date, p.sleepNeedH); val effort = Scoring.effort(day)
+    val target = Insights.effortTarget(days, p, date, recovery?.value)
+
+    DayTitle(vm, null, if (date == today) vm.lastRead?.let { t -> "Band read ${ago(t)}" + (vm.battery?.let { ". Battery ${it.percent}%" + if (it.charge == 1) ", charging" else "" } ?: "") + if (vm.bluetoothOn) "" else ". Bluetooth is off" } else null)
+    vm.battery?.takeIf { date == today && it.percent <= 20 && it.charge != 1 && it.charge != 3 }?.let { Panel { Text("Charge your band", style = body(17, Bad, 600)); Note("Its battery is at ${it.percent}%, so it may not last the night.") } }
+    if (vm.repStep != null) Syncing(vm.repStep!!, vm.repProgress) else if (vm.syncing) Busy()
+    if (days.isEmpty() && !vm.syncing) Panel("No readings yet") {
+        Note("Read your Noise REP directly, or type in the numbers you see in NoiseFit.")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { MainButton("Connect") { open(4) }; QuietButton("Enter by hand") { editing = true } }
+    }
+
+    Panel {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), itemVerticalAlignment = Alignment.Bottom) {
+            if (recovery != null) LiquidScore(recovery.value, 116, "Recovery ${recovery.value}")
+            Column(Modifier.padding(bottom = if (recovery != null) 18.dp else 0.dp)) { Text("Recovery", style = body(16, Muted, 500)); Text(st.word, style = display(26, if (recovery != null && recovery.value < 34) Bad else Ink, 500)) }
+        }
+        val missing = Scoring.baselineMissing(days, date)
+        Text(when {
+            recovery != null -> reason(recovery) + " " + st.advice
+            missing > 0 -> "Learning your baseline: $missing more day${if (missing == 1) "" else "s"} needed"
+            else -> "No resting heart rate for this night. Was the band on?"
+        }, style = body(18, Soft))
+        val past = scores.filterKeys { it < date }.values.mapNotNull { it?.value }
+        if (recovery != null || past.isNotEmpty()) {
+            Scale(recovery?.value, Tone.RECOVERY, past, spoken = "Recovery scale, 0 to 100, with your last ${past.size} scores marked")
+            Note((if (past.isNotEmpty()) "Thin marks are your last ${past.size} days." else "") + (recovery?.note?.let { " " + it.replaceFirstChar(Char::uppercase) + "." } ?: ""), Muted)
+        }
+        if (recovery != null) {
+            var why by remember(date) { mutableStateOf(false) }
+            Column {
+                Link(if (why) "Hide what counted" else "See what counted") { why = !why }
+                Unfold(why) { recovery.parts.forEach { Line(it.name, if (it.score >= 67) "Helping" else if (it.score >= 40) "Usual" else "Holding back", it.detail) } }
+            }
+        }
+    }
+    Panel { DayFigures(vm, p, date, day, sleep, effort, target, open); PhoneStepsButton(vm) }
+    if (date == today && vm.repLive) Panel { Column(Modifier.press(bleed = 10) { open(2) }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val stuck = vm.repPulse == PulseCheck.State.STUCK
+        Line(if (stuck) "Last heart rate" else "Heart rate now", vm.repBpm?.let { "$it bpm" } ?: "–", vm.pulseWords)
+        if (!stuck) LiveTrace(vm.trace, 72)
+    } }
+
+    val bins = vm.pulse[date]; val eve = vm.pulse[date.minusDays(1)]
+    if (bins != null || eve != null) Panel {
+        val now = java.time.LocalTime.now()
+        Text(if (date == today) "Your heart rate since last evening" else "Your heart rate that day", Modifier.semantics { heading() }, style = display(20, weight = 500))
+        DayStrap(date, eve, bins, day[Metric.BED], day[Metric.WAKE], p.maxHr(date), if (date == today) now.hour + now.minute / 60.0 else null)
+        bins?.let { b -> Findings.gaps(b, date < today && vm.pulse.keys.any { it > date }).sortedByDescending { it.last - it.first }.take(2).sortedBy { it.first }.takeIf { it.isNotEmpty() }?.let { g ->
+            Note("No pulse recorded " + g.joinToString(" or ") { "${clock(it.first / 12.0)} to ${clock(it.last / 12.0)}" } + ".", Muted) } }
+    }
+    val corners = remember(days, date, p) { shape(days, p, date) }
+    if (corners.size >= 3) Panel("Your day's shape") { Radar(corners, Tone.RECOVERY); Note(if (corners.all { it.third != null }) "Filled: this day. Dashed: your average over the 7 days before." else "Each corner is a score out of 100.", Muted) }
+
+    if (date == today) NoteCard(vm)
+
+    Panel {
+        val age = remember(days, p, date) { Scoring.bioAge(days, p, date) }
+        Level("Biological age", age?.let { ageWords(it) } ?: if (p.age(date) < 18) "Only from age 18" else "Needs more days of readings", age?.biological?.f(0), { open(3) })
+    }
+
+    val vitals = listOf(Metric.HRV, Metric.RHR, Metric.RESP, Metric.SPO2, Metric.SKIN_TEMP).filter { it in day }
+    if (vitals.isNotEmpty()) Panel("Your body last night") {
+        var opened by rememberSaveable(date) { mutableStateOf<Metric?>(null) }
+        val known = vitals.mapNotNull { m -> Insights.usual(days, m, date)?.let { u -> m to (day.getValue(m).let { v -> if (v < u.start) "below" else if (v > u.endInclusive && m != Metric.SPO2) "above" else null }) } }
+        if (known.size >= 2) { val odd = known.filter { it.second != null }
+            Text(if (odd.isEmpty()) "All ${known.size} in your usual range" else "${known.size - odd.size} of ${known.size} in your usual range. " + odd.joinToString(", ") { (m, w) -> "${m.label.substringBefore(" (")} is $w" } + ".", style = body(17, Ink, 600)) }
+        vitals.forEach { m ->
+            val u = Insights.usual(days, m, date); val v = day.getValue(m)
+            val part = recovery?.parts?.firstOrNull { it.name == when (m) { Metric.HRV -> "HRV"; Metric.RHR -> "Resting HR"; Metric.RESP -> "Breathing"; else -> "" } }
+            Reading(days, m, v, date, u, when {
+                u == null -> "Learning your usual"
+                v > u.endInclusive && m != Metric.SPO2 -> "Above your usual"
+                v < u.start -> "Below your usual"
+                else -> "In your usual range"
+            } + when { part == null -> ""; part.score >= 67 -> ", helping recovery"; part.score < 40 -> ", holding recovery back"; else -> "" }, opened == m) { opened = if (opened == m) null else m }
+        }
+        if (vitals.any { Insights.usual(days, it, date) != null }) Note("The coloured stretch is your usual range. Tap a reading to see its last 30 days.", Muted)
+    }
+
+    val asks = remember(days, date, p, bins) { Findings.questions(days, p, date, bins) }
+    if (asks.isNotEmpty()) Section("Ask your data") {
+        var asked by remember(date) { mutableStateOf<String?>(null) }
+        Pills(asks.map { it.first }, asked, { it }) { asked = if (asked == it) null else it }
+        var last by remember(date) { mutableStateOf<String?>(null) }
+        LaunchedEffect(asked) { if (asked != null) last = asked }
+        // The old answer stays while it folds away.
+        Unfold(asked != null) { asks.firstOrNull { it.first == (asked ?: last) }?.let { (q, answer) -> Column(Modifier.fillMaxWidth().animateContentSize(tween(OPEN_MS)), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(answer, style = body(18, Ink))
+            // The answer's own evidence, drawn under it.
+            when (q) {
+                "Why this recovery?" -> recovery?.parts?.forEach { Line(it.name, if (it.score >= 67) "Helping" else if (it.score >= 40) "Usual" else "Holding back", it.detail) }
+                "Why this sleep score?" -> sleep?.parts?.forEach { Line(it.name, "${it.impact.f(0)} of ${it.of}", it.detail) }
+                "Is my heart rate usual?" -> MonthTrend(days, Metric.RHR, date, Insights.usual(days, Metric.RHR, date))
+                "How much do I walk?" -> StepsChart(days, vm.saved::fromPhone, date, STEP_GOAL)
+                "When did my heart beat fastest?" -> if (bins != null) PulseChart(bins)
+                "My best night this month?", "Do I sleep more at weekends?" -> SleepSchedule(days, date)
+            }
+        } } }
+    }
+
+    if (date == today) {
+        val debt = Insights.sleepDebt(days, p.sleepNeedH, date)
+        val bed = Insights.bedtime(days, debt?.target ?: p.sleepNeedH, date)
+        if (bed != null || target != null) Section("Today's plan") {
+            target?.let { Line("Effort target", "${it.low} to ${it.high}", if (it.minutes > 0) "About ${it.minutes} min near ${it.bpm} bpm" else "You've reached it") }
+            bed?.let { Line("Be asleep by", clock(it), "For your usual wake time" + if (debt != null && debt.hours > .5) ", with a little catch-up" else "") }
+        }
+    }
+
+    if ((0L..6L).any { scores[date.minusDays(it)] != null }) Panel("Recovery this week") { WeekFaders((6L downTo 0L).map { date.minusDays(it) }.map { it to scores[it]?.value }, date, Tone.RECOVERY) { vm.date = it } }
+    QuietButton("Add or edit readings") { editing = true }
+}
+
+/** A reading you can tap. Its row stays still and its last 30 days open underneath. Escape closes it and returns to the row. */
+@Composable
+internal fun Reading(days: Days, m: Metric, v: Double, date: LocalDate, usual: ClosedFloatingPointRange<Double>?, status: String, open: Boolean, toggle: () -> Unit) {
+    val touch = remember { MutableInteractionSource() }; val row = remember { FocusRequester() }; val view = remember { BringIntoViewRequester() }
+    LaunchedEffect(open) { if (open) { kotlinx.coroutines.delay(OPEN_MS + 20L); view.bringIntoView() } }
+    Column(Modifier.fillMaxWidth().bringIntoViewRequester(view).onPreviewKeyEvent { k ->
+        if (!open || k.key != Key.Escape) false else { if (k.type == KeyEventType.KeyDown) { toggle(); row.requestFocus() }; true }
+    }) {
+        Fader(m, v, usual, status, Modifier.focusRequester(row).press(bleed = 10, label = if (open) "Hide the last 30 days" else "Show the last 30 days", touch = touch, click = toggle)
+            .semantics { if (open) collapse { toggle(); true } else expand { toggle(); true } }.padding(vertical = 4.dp), open)
+        Unfold(open) { MonthTrend(days, m, date, usual) }
+    }
+}
+
+/** One reading's last 30 days, opened in place. */
+@Composable
+private fun MonthTrend(days: Days, m: Metric, to: LocalDate, usual: ClosedFloatingPointRange<Double>?) {
+    val from = to.minusDays(29)
+    val pts = remember(days, m, to) { (29L downTo 0L).mapNotNull { n -> to.minusDays(n).let { d -> days[d]?.get(m)?.let { d to it } } } }
+    if (pts.size >= 2) TrendChart(m.short, m.tone, pts, from, to, usual, m::show, inPlace = true)
+    else Note("Not enough days for a graph yet.", Muted)
+}
+
+private fun ago(t: Long): String { val m = (System.currentTimeMillis() - t) / 60_000
+    return when { m < 2 -> "just now"; m < 60 -> "$m minutes ago"; m < 120 -> "an hour ago"; m < 1440 -> "${m / 60} hours ago"; m < 2880 -> "yesterday"; else -> "${m / 1440} days ago" } }
+
+/** A name and what it means on the left, its figure on the right. Opens the full page. */
+@Composable
+private fun Level(name: String, line: String, figure: String?, click: (() -> Unit)?) =
+    Row(Modifier.fillMaxWidth().then(if (click != null) Modifier.press(bleed = 10, click = click) else Modifier).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) { Text(name, style = display(21, weight = 500)); Text(line, style = body(15, Muted)) }
+        Text(figure ?: "–", style = display(38))
+    }
+
+/** The corners of the day: scores out of 100, each with its average over the week before. */
+private fun shape(days: Days, p: Profile, date: LocalDate): List<Triple<String, Float, Float?>> {
+    fun all(d: LocalDate): Map<String, Float> { val x = days[d].orEmpty(); return buildMap {
+        Scoring.recovery(days, d, p.sleepNeedH)?.let { put("Recovery", it.value.toFloat()) }
+        Scoring.sleep(days, d, p.sleepNeedH)?.let { put("Sleep", it.value.toFloat()) }
+        x[Metric.BED]?.let { b -> val usual = days.filterKeys { it < d && it >= d.minusDays(14) }.values.mapNotNull { it[Metric.BED] }; if (usual.size >= 5) put("Bedtime", (100 - abs(b - Insights.median(usual)) * 50).toFloat().coerceIn(0f, 100f)) }
+        x[Metric.STEPS]?.let { put("Steps", (it / STEP_GOAL * 100).toFloat().coerceAtMost(100f)) }
+        Scoring.effort(x)?.let { put("Effort", it.value.toFloat()) }
+    } }
+    val week = (1L..7L).map { all(date.minusDays(it)) }
+    return all(date).map { (k, v) -> Triple(k, v, week.mapNotNull { it[k] }.takeIf { it.size >= 3 }?.average()?.toFloat()) }
+}
+
+/** Minutes today below zone 1 and in zones 1 to 5, from five-minute averages of the band's pulse, asleep time left out. */
+private fun zones(bins: List<Double?>, day: Map<Metric, Double>, p: Profile, date: LocalDate): List<Int> {
+    val rest = day[Metric.RHR] ?: 60.0; val top = p.maxHr(date); val out = IntArray(6)
+    bins.forEachIndexed { i, v -> if (v != null && i / 12.0 >= (day[Metric.WAKE] ?: 0.0)) { val x = (v - rest) / (top - rest); out[if (x < .5) 0 else ((x - .4) * 10).toInt().coerceIn(1, 5)] += 5 } }
+    return out.toList()
+}
+
+/** Sleep, effort and steps side by side, or as a list when the phone's text is large. */
+@Composable
+private fun DayFigures(vm: MainViewModel, p: Profile, date: LocalDate, day: Map<Metric, Double>, sleep: Score?, effort: Score?, target: Insights.Target?, open: (Int) -> Unit) {
+    val now = date == LocalDate.now(); val total = day[Metric.STEPS]
+    val slept = day[Metric.SLEEP]?.let { val n = day[Metric.NAP] ?: 0.0; hm(it + n) + " of " + hm(p.sleepNeedH) + if (n > 0) ", with a ${hm(n)} nap" else "" } ?: "No data"
+    val worked = when { effort == null -> "No data"; Metric.TRIMP !in day -> "From steps"; effort.value >= 67 -> "Hard"; effort.value >= 34 -> "Moderate"; else -> "Light" } + if (now && target != null) ", target ${target.low} to ${target.high}" else ""
+    val walked = stepsLine(vm, date, total)
+    fun go(i: Int): (() -> Unit)? = if (now) ({ open(i) }) else null
+    if (LocalDensity.current.fontScale > 1.25f) Column {
+        Level("Sleep", slept, sleep?.value?.toString(), go(1)); Level("Effort", worked, effort?.value?.toString(), go(2)); Level("Steps", walked, total?.let(::steps), go(2))
+    } else Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(16.dp)) {
+        Gauge("Sleep", sleep?.value?.toString(), slept, sleep?.value?.div(100f), Tone.NIGHT, Modifier.weight(1f), go(1))
+        Gauge("Effort", effort?.value?.toString(), worked, effort?.value?.div(100f), Tone.MOVE, Modifier.weight(1f), go(2))
+        Gauge("Steps", total?.let(::steps), walked, total?.let { (it / STEP_GOAL).toFloat() }, Tone.MOVE, Modifier.weight(1f), go(2))
+    }
+}
+
+private fun ageWords(r: BioAge) = (r.biological - r.actual).let { if (abs(it) < .5) "About your actual age" else "About ${abs(it).f(1)} years ${if (it < 0) "younger" else "older"}" }
+
+private fun stepsLine(vm: MainViewModel, date: LocalDate, total: Double?): String {
+    val phone = vm.saved.fromPhone(date)
+    return when {
+        total == null -> "No steps recorded yet"
+        phone >= 1 && total - phone < 1 -> "Counted by your phone"
+        phone >= 1 -> "${steps(total - phone)} band, ${steps(phone)} added by your phone"
+        total >= STEP_GOAL -> "Past the ${steps(STEP_GOAL)} mark"
+        else -> "${steps(STEP_GOAL - total)} to reach ${steps(STEP_GOAL)}"
+    }
+}
+
+@Composable
+private fun NoteCard(vm: MainViewModel) {
+    // Wait for syncing to settle, so the model writes once about complete readings.
+    LaunchedEffect(vm.days, vm.syncing, vm.repStep) { if (!vm.syncing && vm.repStep == null) vm.refreshNote() }
+    val (text, ai) = vm.note ?: return
+    Section(Coach.slot().title, if (ai) "Written by your phone's AI" else null) {
+        Text(text, style = body(18, Ink))
+        vm.noteBusy?.let { Note(it, Muted) }
+        NotificationButton(vm)
+    }
+}
+
+@Composable
+private fun NotificationButton(vm: MainViewModel) {
+    var allowed by remember { mutableStateOf(vm.notificationsAllowed) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> allowed = ok; if (ok) vm.notificationsGranted() }
+    LaunchedEffect(allowed) { if (allowed) vm.notificationsGranted() }
+    if (!allowed && Build.VERSION.SDK_INT >= 33) QuietButton("Notify me morning and evening") { ask.launch(Manifest.permission.POST_NOTIFICATIONS) }
+}
+
+@Composable
+private fun PhoneStepsButton(vm: MainViewModel) {
+    var allowed by remember { mutableStateOf(vm.phoneStepsAllowed) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> allowed = ok; if (ok) vm.phoneStepsGranted() else vm.message = "Without this, steps are missed when the band is off" }
+    if (!allowed && Build.VERSION.SDK_INT >= 29) Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Note("Let the phone fill in steps for times you forget the band.")
+        QuietButton("Allow phone steps") { ask.launch(Manifest.permission.ACTIVITY_RECOGNITION) }
+    }
+}
+
+@Composable
+private fun ManualForm(date: LocalDate, manual: Map<Metric, Double>, current: Map<Metric, Double>, close: () -> Unit, save: (Map<Metric, Double>) -> Unit) {
+    val fields = Metric.entries.filter { it.manual }
+    val text = remember { mutableStateMapOf<Metric, String>().apply { manual.forEach { (m, v) -> put(m, v.f(m.decimals)) } } }
+    fun bad(m: Metric) = text[m].orEmpty().let { t -> t.isNotBlank() && t.replace(',', '.').toDoubleOrNull()?.let { it in m.min..m.max } != true }
+    Title("Readings for ${date.format(DAY)}")
+    Note("Blank fields use the band's data.")
+    fields.forEach { m ->
+        Entry(m.label + if (m.unit.isEmpty()) "" else " (${m.unit})", text[m].orEmpty(), if (bad(m)) "Enter ${m.min.f(0)} to ${m.max.f(0)}" else null, current[m]?.f(m.decimals)) { text[m] = it }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        MainButton("Save", enabled = fields.none { bad(it) }) { save(fields.mapNotNull { m -> text[m]?.replace(',', '.')?.toDoubleOrNull()?.let { m to it } }.toMap()) }
+        QuietButton("Cancel", click = close)
+    }
+}
+
+// ---- Biological age ----------------------------------------------------------------------
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BodyAgeCard(vm: MainViewModel, p: Profile, date: LocalDate) {
+    val r = remember(vm.days, p, date) { Scoring.bioAge(vm.days, p, date) }
+    Panel("Biological age", "Estimate") {
+        if (r == null) {
+            if (p.age(date) < 18) Note("This estimate uses adult research, so it only works from age 18.")
+            else {
+                val have = Scoring.ageFactors(vm.days, p, date).map { it.name }
+                Note("Needs any ${Scoring.MIN_AGE_FACTORS} of these, with ${Scoring.MIN_AGE_DAYS} days of readings each in the last 30. One VO₂ max reading from the last 90 days is enough.")
+                listOf("VO₂ max", "Resting heart rate", "Steps", "Sleep").forEach { Line(it, if (it in have) "Ready" else "Waiting") }
+            }
+            return@Panel
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+            Text(r.biological.f(0), style = display(84))
+            Column { Text(ageWords(r), style = body(17, Ink, 600)); Note("Your actual age is ${r.actual.f(1)}", Muted) }
+        }
+        r.factors.filter { it.years > .15 }.maxByOrNull { it.years }?.let { Note("Biggest thing to improve: ${it.name.lowercase()} (${it.detail})") }
+        val most = r.factors.maxOf { abs(it.years) }
+        r.factors.sortedByDescending { abs(it.years) }.forEach { f ->
+            val t = f.years.f(1)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { Line(f.name, if (t == "0.0" || t == "-0.0") "neutral" else "${if (f.years > 0) "+" else "−"}${abs(f.years).f(1)} yr", f.detail); YearsBar(f.years, most) }
+        }
+        Insights.ageDirection(vm.days, p, date)?.let { Line("Compared with 14 days ago", if (abs(it) < .5) "about the same" else "${abs(it).f(1)} yr ${if (it < 0) "younger" else "older"}") }
+        Note("Green, to the left, means younger. This is a wellness estimate built from published links between these habits and long-term health. It isn't a medical test, it isn't the same as WHOOP Age, and it leaves out smoking, blood pressure, blood tests and family history.", Muted)
+    }
+}
+
+// ---- Sleep -------------------------------------------------------------------------------
+
+@Composable
+private fun SleepScreen(vm: MainViewModel, p: Profile) {
+    val today = vm.date; val date = today; val days = vm.days; val now = vm.today
+    DayTitle(vm, "Sleep")
+    val nap = days[date]?.get(Metric.NAP)
+    if (days[date]?.containsKey(Metric.SLEEP) != true) {
+        Panel { Note(if (date == now) "No sleep read for last night yet. Read the band, or step back a day." else "No sleep was recorded for this night.") }
+        NapCard(vm, date, nap)
+        return
+    }
+    val day = days.getValue(date); val score = Scoring.sleep(days, date, p.sleepNeedH)
+    val slept = day.getValue(Metric.SLEEP)
+    Panel {
+        val night = if (date == now) "Last night" else "Night before ${date.format(DAY)}"
+        Text(if (nap != null) "Total sleep, with your nap" else night, style = body(16, Muted, 500))
+        Figure(hm(slept + (nap ?: 0.0)), 64)
+        if (nap != null) { Line(night, hm(slept)); Line("Nap", hm(nap)) }
+        Note((if (Metric.BED in day && Metric.WAKE in day) "${clock(day.getValue(Metric.BED))} to ${clock(day.getValue(Metric.WAKE))}. " else "") + "Your need is ${hm(p.sleepNeedH)}.")
+        Scale(score?.value, Tone.NIGHT, (1L..30L).mapNotNull { Scoring.sleep(days, date.minusDays(it), p.sleepNeedH)?.value }, spoken = "Sleep score ${score?.value ?: "not available"} out of 100, with your last 30 nights marked")
+        Line("Sleep score", score?.value?.toString() ?: "–", if (vm.saved.sleepIsEstimate(date)) "Estimated from your overnight breathing: the band's full sleep record wasn't available" else null)
+        score?.parts?.forEach { Line(it.name, "${it.impact.f(0)} of ${it.of}", it.detail) }
+        score?.note?.let { Note("${it.replaceFirstChar(Char::uppercase)} for this night, so the score is less exact.", Muted) }
+        val woke = day[Metric.WAKE]?.let { (it * 12).toInt() }
+        if (woke != null && slept < p.sleepNeedH - 2 && vm.pulse[date]?.let { b -> Findings.gaps(b, date < now).any { it.first in woke - 1..woke + 3 && it.last - it.first >= 12 } } == true)
+            Note("The band had no pulse right after this. If you took it off or it came loose, you may have slept longer than shown.")
+    }
+    val stages = buildList {
+        val deep = day[Metric.DEEP]; val rem = day[Metric.REM]
+        if (deep != null) add(Triple("Deep", deep, Color(skin.stages[0]))); if (rem != null) add(Triple("REM", rem, Color(skin.stages[1])))
+        if (deep != null && rem != null && slept - deep - rem > 0) add(Triple("Light", slept - deep - rem, Color(skin.stages[2])))
+        day[Metric.AWAKE]?.let { add(Triple("Awake", it, Muted)) }
+    }
+    NapCard(vm, date, nap)
+    if (stages.size > 1) Panel("Sleep stages") { StageBar(stages); stages.forEach { (n, v, c) -> Line(n, hm(v), if (n == "Awake") null else "${(100 * v / slept).f(0)}% of your sleep", c) } }
+    else day[Metric.AWAKE]?.let { Section("In bed") { Line(Metric.AWAKE.label, hm(it)) } }
+    if (days.count { (d, v) -> d > date.minusDays(14) && d <= date && Metric.DEEP in v && Metric.REM in v && Metric.SLEEP in v } >= 2) Panel("What your nights were made of") { StageNights(days, date, p.sleepNeedH); Note("Dashed line: your need of ${hm(p.sleepNeedH)}. Tap a night to read it.", Muted) }
+    vm.extras.nights[date]?.let { n ->
+        if (n.stages.size > 1) Panel("Your night, step by step") {
+            NightSteps(n.stages)
+            Line("Woke up", if (n.awake.isEmpty()) "Not once" else if (n.awake.size == 1) "1 time" else "${n.awake.size} times", if (n.awake.isEmpty()) "No time awake of a minute or more" else "${hm(n.awake.sumOf { it.minutes } / 60)} awake in all")
+            var every by rememberSaveable(date) { mutableStateOf(false) }; val list = if (every) n.awake else n.awake.sortedByDescending { it.minutes }.take(3).sortedBy { it.start }
+            list.forEach { Line(clock(it.start.hour + it.start.minute / 60.0), "${maxOf(1, Math.round(it.minutes).toInt())} min") }
+            if (n.awake.size > 3) Link(if (every) "Show the longest 3" else "Show all ${n.awake.size}") { every = !every }
+        }
+        if (n.latency != null || n.inBed != null) Section("Falling asleep") {
+            n.latency?.let { Line("Time to fall asleep", "${it.f(0)} min") }
+            n.inBed?.let { Line("Time in bed", hm(it / 60), "${(100 * slept / (it / 60)).coerceAtMost(100.0).f(0)}% of it asleep") }
+        }
+    }
+    val debt = Insights.sleepDebt(days, p.sleepNeedH, today); val bed = Insights.bedtime(days, debt?.target ?: p.sleepNeedH, today)
+    Section("Sleep bank") {
+        if (debt == null) Note("Needs 5 nights in the last 7.")
+        else {
+            Line("Behind over ${debt.nights} nights", if (debt.hours < .25) "Nothing" else hm(debt.hours)); if (date == now) Line("Aim for tonight", hm(debt.target))
+        }
+        if (date == now) bed?.let { Line("Be asleep by", clock(it), "For your usual wake time") }
+    }
+    Panel("Your schedule") {
+        if (days.any { it.key > today.minusDays(14) && Metric.BED in it.value }) SleepSchedule(days, today) else Note("Sleep times appear after the next night with the band.")
+        Insights.bedtimeSwing(days, today)?.let { Line("Bedtime moves by about", "${it.f(0)} min", if (it <= 30) "Very regular" else if (it <= 60) "Fairly regular" else "A steadier bedtime may help") }
+    }
+    val habits = remember(days) { listOfNotNull(Findings.steadyRun(days, today), Findings.weekendShift(days, today), Findings.lateNights(days, today)) }
+    if (habits.isNotEmpty()) Section("What your nights show") { habits.forEach { Text(it, style = body(17, Ink)) } }
+    val night = listOf(Metric.RHR, Metric.RESP, Metric.SPO2, Metric.SKIN_TEMP).filter { it in day }
+    if (night.isNotEmpty()) Panel("Overnight") {
+        var opened by rememberSaveable(date) { mutableStateOf<Metric?>(null) }
+        night.forEach { m -> val u = Insights.usual(days, m, date); Reading(days, m, day.getValue(m), date, u, u?.let { "Usual ${m.show(it.start)} to ${m.show(it.endInclusive)}" } ?: "Learning your usual", opened == m) { opened = if (opened == m) null else m } }
+    }
+}
+
+/** [counted] is what the day's score includes: naps before 6 pm, and any from the evening before. */
+@Composable
+private fun NapCard(vm: MainViewModel, date: LocalDate, counted: Double?) {
+    val taken = vm.naps.filter { it.start.toLocalDate() == date || it.day == date }; val own = vm.saved.manual[date]?.get(Metric.NAP)
+    var editing by remember(date) { mutableStateOf(false) }
+    fun h(t: java.time.LocalDateTime) = clock(t.hour + t.minute / 60.0)
+    Panel("Naps") {
+        val sure = own != null || taken.filter { it.day == date }.let { l -> l.isEmpty() || l.all { it.exact } || (counted ?: 0.0) > l.sumOf { it.hours } + .05 }
+        counted?.let { Figure((if (sure) "" else "At least ") + hm(it), 44); Note(if (own != null) "You entered this. It counts in this day's sleep score and sleep bank." else "Counted in this day's sleep score and sleep bank.") }
+        if (counted == null && taken.isEmpty()) Note("No nap found for this day.")
+        taken.forEach { n -> Line("${h(n.start)} to ${h(n.end)}", hm(n.hours), when { n.day > date -> "After 6 pm, so it counts tomorrow"; n.start.toLocalDate() < date -> "The evening before"; !n.exact -> "Worked out from your breathing and pulse"; else -> null }) }
+        if (own == null && counted != null && counted > taken.filter { it.day == date }.sumOf { it.hours } + .05) Note("The longer time was shared by NoiseFit.", Muted)
+        if (!editing) Link(if (counted == null) "Add a nap" else "Correct the nap time") { editing = true }
+        else {
+            var hrs by remember { mutableStateOf("") }; var min by remember { mutableStateOf("") }
+            val total = (if (hrs.isBlank()) 0 else hrs.trim().toIntOrNull() ?: -999) * 60 + (if (min.isBlank()) 0 else min.trim().toIntOrNull()?.takeIf { it in 0..599 } ?: -999)
+            Note("How long did you nap in all? Naps from 6 pm on belong to the next day.")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.weight(1f)) { Entry("Hours", hrs, type = KeyboardType.Number) { hrs = it } }; Box(Modifier.weight(1f)) { Entry("Minutes", min, type = KeyboardType.Number) { min = it } } }
+            if ((hrs.isNotBlank() || min.isNotBlank()) && total !in 1..480) Note("Enter between 1 minute and 8 hours.")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { MainButton("Save nap", total in 1..480) { vm.setNap(date, total / 60.0); editing = false }; QuietButton("Cancel") { editing = false } }
+            if (own != null) Link("Use the band's time instead") { vm.setNap(date, null); editing = false }
+        }
+    }
+}
+
+// ---- Activity ----------------------------------------------------------------------------
+
+@Composable
+private fun ActivityScreen(vm: MainViewModel, p: Profile) {
+    val today = vm.date; val now = vm.today; val days = vm.days; val day = days[today].orEmpty()
+    val effort = Scoring.effort(day)
+    val target = Insights.effortTarget(days, p, today, Scoring.recovery(days, today, p.sleepNeedH)?.value)
+    DayTitle(vm, "Activity")
+    Panel {
+        Text((if (today == now) "Effort so far" else "Effort that day") + if (effort != null && Metric.TRIMP !in day) ", from steps" else "", style = body(16, Muted, 500))
+        Figure(effort?.value?.toString() ?: "–", 84)
+        Note(target?.let { if (today != now) "The target was ${it.low} to ${it.high}." else "Today's target is ${it.low} to ${it.high}" + if (it.minutes > 0) ", about ${it.minutes} min near ${it.bpm} bpm." else ". You've reached it." } ?: "A daily target appears after 14 days of heart-rate load.")
+        Scale(effort?.value, Tone.MOVE, (1L..30L).mapNotNull { Scoring.effort(days[today.minusDays(it)].orEmpty())?.value }, target?.let { it.low..maxOf(it.high, it.low + 2) }, "Effort ${effort?.value ?: "not available"} out of 100")
+        if (target != null) Note("Striped: the day's target. Thin marks: the 30 days before.", Muted)
+        Insights.loadRatio(days, today)?.let { Line(if (today == now) "This week's load" else "Load in the week before", if (it < .8) "Lighter" else if (it <= 1.3) "Steady" else "Rising fast", "${it.f(1)}× the three weeks before") }
+    }
+    if (today == now) LivePanel(vm, p)
+    (if (today == now) vm.pulse.keys.maxOrNull() else today.takeIf { it in vm.pulse })?.let { d -> vm.pulse.getValue(d).takeIf { v -> v.any { it != null } }?.let { v -> Panel("Heart rate, ${if (d == now) "today" else d.format(DAY)}") { PulseChart(v)
+        val busy = Findings.active(v, days[d]?.get(Metric.RHR) ?: 60.0, p.maxHr(d), days[d]?.get(Metric.WAKE)).sortedByDescending { it.minutes }.take(3).sortedBy { it.from }
+        busy.forEach { Line("Raised from ${clock(it.from / 12.0)}", "${it.minutes} min", "Average ${it.bpm.f(0)} bpm") }
+        if (busy.isNotEmpty()) Note("Found by itself and already part of your effort. Exercise, heat or stress can all raise it.", Muted) } } }
+    vm.pulse[today]?.let { v -> zones(v, day, p, today).takeIf { it.sum() >= 30 }?.let { z -> Panel(if (today == now) "Time in each zone, today" else "Time in each zone") { ZoneBars(z); Note("From five-minute averages after waking, so short bursts may not show.", Muted) } } }
+    vm.extras.energy[today]?.let { e -> Panel("Body energy") { DayLine("Body energy", e, Tone.RECOVERY); Note("The band's own estimate: rest fills it, effort and stress use it. It isn't part of your scores.", Muted) } }
+    vm.extras.stress[today]?.let { e -> Panel("Stress") { DayLine("Stress", e, Tone.HEART); Line("Average", e.map { it.second }.average().f(0), "Highest ${e.maxOf { it.second }} at ${e.maxBy { it.second }.first.let { clock(it.hour + it.minute / 60.0) }}"); Note("The band's own estimate, from 0 to 100. Exercise and coffee raise it too. It isn't a medical reading.", Muted) } }
+    vm.extras.sports.filter { it.start.toLocalDate() == today }.takeIf { it.isNotEmpty() }?.let { l -> Section("Noticed by your band") { l.forEach { x ->
+        Line("${if (x.run) "Run" else if (x.walk) "Walk" else "Activity"}, ${clock(x.start.hour + x.start.minute / 60.0)}", "${x.minutes} min", listOfNotNull(x.steps.takeIf { it > 0 }?.let { "${steps(it.toDouble())} steps" }, x.kcal.takeIf { it > 0 }?.let { "$it kcal" }).joinToString(", ").ifEmpty { null }) } } }
+    vm.extras.moved[today]?.let { m -> if (m.metres > 0 || m.kcal > 0 || m.hourly.any { it > 0 }) Panel("Movement, from the band") {
+        if (m.hourly.any { it > 0 }) HourBars(m.hourly)
+        if (m.metres > 0) Line("Distance", "${(m.metres / 1000.0).f(2)} km"); if (m.kcal > 0) Line("Calories burned", "${steps(m.kcal.toDouble())} kcal") } }
+    Panel("Steps, 14 days") {
+        if (days.any { it.key > today.minusDays(14) && Metric.STEPS in it.value }) StepsChart(days, vm.saved::fromPhone, today, STEP_GOAL) else Note("No steps yet.")
+        Note("Dashed line: ${steps(STEP_GOAL)}. Striped: added from the phone while the band was off.")
+        PhoneStepsButton(vm)
+    }
+}
+
+@Composable
+private fun LivePanel(vm: MainViewModel, p: Profile) {
+    val s by vm.ble.state.collectAsState(); val live = vm.live; val view = LocalView.current
+    var other by rememberSaveable { mutableStateOf(false) }
+    DisposableEffect(live.running) { view.keepScreenOn = live.running; onDispose { view.keepScreenOn = false } }
+    val withPermission = rememberBlePermission(vm)
+    val bpm = vm.repBpm ?: s.bpm; val on = vm.repLive || s.hasHeartRate == true
+    val stuck = vm.repLive && vm.repPulse == PulseCheck.State.STUCK
+    Panel(if (stuck) "Last heart rate" else "Live heart rate", if (live.running) "Recording" else null) {
+        if (on || live.samples.isNotEmpty()) {
+            Figure(bpm?.let { "$it bpm" } ?: "–", 64)
+            val rest = vm.days[LocalDate.now()]?.get(Metric.RHR) ?: 60.0
+            if (vm.repLive) Note(vm.pulseWords, Muted)
+            if (bpm != null && !stuck) Note(((bpm - rest) / (p.maxHr(LocalDate.now()) - rest)).let { x -> when { x < .5 -> "Easy, below zone 1"; x < .6 -> "Zone 1, warm-up"; x < .7 -> "Zone 2, steady"; x < .8 -> "Zone 3, moderate"; x < .9 -> "Zone 4, hard"; else -> "Zone 5, very hard" } })
+            if (!stuck) LiveTrace(vm.trace)
+        }
+        if (live.running) {
+            Line("Time", "%d:%02d".format(live.seconds / 60, live.seconds % 60), "Keeps going with the screen off")
+            MainButton("Stop") { vm.stopLive() }
+        } else if (live.samples.isNotEmpty()) {
+            val v = live.samples.map { it.second }
+            Line("Average", "${v.average().f(0)} bpm"); Line("Highest", "${v.max().f(0)} bpm")
+            if (live.seconds >= 60) { MainButton("Save as workout") { vm.saveWorkout() }; QuietButton("Save as morning check") { vm.saveMorningCheck() } } else Note("Too short to save. Record at least 1 minute.")
+            QuietButton("Discard") { vm.discardLive() }
+        } else if (on) {
+            MainButton("Start recording", bpm != null && !stuck) { vm.startLive() }
+            Note("Record a workout to add it to your effort, or lie still for 2 minutes after waking for a morning check.")
+        } else {
+            MainButton("Connect to my band", vm.repStep == null) { withPermission { vm.startRepLive() } }
+            Note("Heart rate and steps update about every 10 seconds while the app is open.")
+        }
+        if (vm.repLive) QuietButton("Disconnect") { vm.stopRepLive() }
+        else if (!other && !s.connected) Link("Use another sensor") { other = true }
+    }
+    if (other || s.connected) BlePicker(vm, s)
+}
+
+@Composable
+private fun BlePicker(vm: MainViewModel, s: BleState) {
+    val withPermission = rememberBlePermission(vm)
+    Section("Chest strap or other sensor") {
+        Line(s.status, s.battery?.let { "Battery $it%" } ?: "")
+        if (s.connected) QuietButton("Disconnect") { vm.ble.close() }
+        else {
+            QuietButton(if (s.scanning) "Searching…" else "Find a sensor", !s.scanning) { withPermission { vm.ble.scan() } }
+            s.found.forEach { d -> Row(Modifier.fillMaxWidth().clickable { vm.ble.connect(d) }.padding(vertical = 10.dp)) { Line(d.name, "Connect", if (d.paired) "Paired with this phone" else null) } }
+            Note("For standard Bluetooth heart-rate sensors. A chest strap can also measure HRV.")
+        }
+        if (s.hasHeartRate == false) Note("This device doesn't share heart rate over standard Bluetooth. For your Noise REP, use the button above.")
+    }
+}
+
+// ---- Trends ------------------------------------------------------------------------------
+
+private class Series(val name: String, val tone: Tone, val metric: Metric?, val show: (Double) -> String, val value: (LocalDate) -> Double?)
+
+@Composable
+private fun TrendsScreen(vm: MainViewModel, p: Profile) {
+    val today = vm.date; val now = vm.today; val days = vm.days
+    val first = minOf(days.keys.minOrNull() ?: today, today)
+    var span by rememberSaveable { mutableStateOf("30 days") }
+    var chosen by rememberSaveable { mutableStateOf("Recovery") }
+    val recovery = remember(days, p) { days.keys.associateWith { Scoring.recovery(days, it, p.sleepNeedH)?.value } }
+    val from = when (span) { "7 days" -> today.minusDays(6); "30 days" -> today.minusDays(29); else -> first }
+    val all = listOf(
+        Series("Recovery", Tone.RECOVERY, null, { it.f(0) }) { recovery[it]?.toDouble() },
+        Series("Sleep score", Tone.NIGHT, null, { it.f(0) }) { d -> Scoring.sleep(days, d, p.sleepNeedH)?.value?.toDouble() },
+        Series("Effort", Tone.MOVE, null, { it.f(0) }) { d -> Scoring.effort(days[d].orEmpty())?.value?.toDouble() },
+    ) + listOf(Metric.RHR, Metric.HRV, Metric.SLEEP, Metric.STEPS, Metric.RESP, Metric.SPO2, Metric.SKIN_TEMP, Metric.VO2MAX).map { m -> Series(m.label.substringBefore(" ("), m.tone, m, m::show) { days[it]?.get(m) } }
+    val points = remember(days, p, from) { val n = today.toEpochDay() - from.toEpochDay(); all.associate { s -> s.name to (0..n).mapNotNull { i -> val d = from.plusDays(i); s.value(d)?.let { d to it } } } }
+    DayTitle(vm, "Trends")
+    Pills(listOf("7 days", "30 days", "All"), span, { it }) { span = it }
+    val usable = all.filter { points.getValue(it.name).size >= 2 }
+    if (usable.isEmpty()) Section() { Note("Charts appear once a reading has at least two days of data.") }
+    else {
+        val s = usable.firstOrNull { it.name == chosen } ?: usable.first()
+        Pills(usable, s, { it.name }) { chosen = it.name }
+        Panel(s.name) { TrendChart(s.name, s.tone, points.getValue(s.name), from, today, s.metric?.takeIf { it != Metric.STEPS && it != Metric.SLEEP }?.let { Insights.usual(days, it, today) }, s.show) }
+    }
+    BodyAgeCard(vm, p, today)
+    val week = Insights.week(days, today)
+    if (week.isNotEmpty()) Section(if (today == now) "Last 7 days against the 7 before" else "The 7 days before against the 7 before those") {
+        if (week.size >= 2) Text(Findings.weekText(week), style = body(17, Ink, 600))
+        week.forEach { c -> Line(c.metric.label.substringBefore(" ("), c.metric.show(c.now), "Before: ${c.metric.show(c.before)}" + if (c.notable) ", clearly ${if (c.now > c.before) "higher" else "lower"} now" else "") }
+    }
+    if (recovery.values.any { it != null }) Panel("Recovery calendar") {
+        val start = now.minusDays(now.dayOfWeek.value - 1L + 28)
+        Row { "MTWTFSS".forEach { Text("$it", Modifier.weight(1f), style = body(13, Muted), textAlign = TextAlign.Center) } }
+        (0L..4L).filter { w -> (0L..6L).any { recovery[start.plusDays(w * 7 + it)] != null } }.forEach { w -> Row { (0L..6L).forEach { i -> val d = start.plusDays(w * 7 + i)
+            if (d > now) Spacer(Modifier.weight(1f)) else DayCell("${d.dayOfMonth}", recovery[d], d == today, Modifier.weight(1f), "${d.format(DAY)}, recovery ${recovery[d] ?: "not available"}") {
+                vm.date = d; vm.message = "${d.format(DAY)}: " + (recovery[d]?.let { "recovery $it, ${status(it).word.lowercase()}" } ?: "no score") } } } }
+        Note("Tap a day to see it on every tab. Green: ready. Amber: normal for you. Red: take it easier. An outline means no score.")
+    }
+    Findings.newNormal(days, p.sleepNeedH, today)?.let { Section("Your new normal") { Text(it, style = body(17, Ink)) } }
+    Insights.sleepPattern(days, p.sleepNeedH)?.let { (long, short) -> Section("A pattern in your data") {
+        Line("Resting HR after longer nights", "${long.f(1)} bpm"); Line("After shorter nights", "${short.f(1)} bpm"); Note("These happened alongside each other. It doesn't prove one caused the other.")
+    } }
+}
+
+// ---- Live permissions --------------------------------------------------------------------
+
+fun blePermissions() = if (Build.VERSION.SDK_INT >= 31) arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+    else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+
+/** Returns a runner that asks for Bluetooth permission if needed, then does the action. */
+@Composable
+private fun rememberBlePermission(vm: MainViewModel): (() -> Unit) -> Unit {
+    val context = LocalContext.current
+    var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
+        if (r.values.all { it }) pending?.invoke() else vm.message = "Bluetooth permission is needed to find the band"
+        pending = null
+    }
+    return { action ->
+        if (blePermissions().all { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) action()
+        else { pending = action; ask.launch(blePermissions()) }
+    }
+}
+
+// ---- Band and settings -------------------------------------------------------------------
+
+@Composable
+private fun BandScreen(vm: MainViewModel, p: Profile) {
+    val context = LocalContext.current
+    var editing by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    var more by rememberSaveable { mutableStateOf(false) }
+    val ask = rememberLauncherForActivityResult(PermissionController.createRequestPermissionResultContract()) { granted ->
+        if (granted.isEmpty()) vm.message = "No access given. You can allow it in Health Connect settings."
+        vm.sync()
+    }
+    val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let { uri -> vm.importFile(uri) } }
+    fun openHealthConnect() = runCatching { context.startActivity(Intent(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS)) }.onFailure { vm.message = "Couldn't open Health Connect" }
+
+    Title("Band and data")
+    vm.battery?.let { b -> Panel("Band battery", when (b.charge) { 1 -> "Charging"; 3 -> "Full"; else -> null }) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+            Text("${b.percent}%", style = display(64, if (b.percent <= 20 && b.charge != 1) Bad else Ink))
+            Column { vm.power.daysLeft(b.percent)?.takeIf { b.charge != 1 }?.let { d -> Text(if (d < 1) "Less than a day left" else "About ${d.f(if (d < 3) 1 else 0)} days left", style = body(17, Ink, 600)) }
+                vm.batteryAt?.let { Note("Read ${ago(it)}", Muted) } } }
+        BatteryChart(vm.power.points)
+        vm.power.perDay?.let { Line("Uses each day", "${it.f(0)}%") } ?: Note("Time left appears after about 12 hours of readings.")
+        vm.power.charged?.let { (t, v) -> Line("Last charged", "to $v%", "${t.toLocalDate().format(DAY)}, ${clock(t.hour + t.minute / 60.0)}") }
+    } }
+    Section("Appearance") { Pills(Mode.entries, vm.mode, Mode::word) { vm.pickMode(it) } }
+    Section("Home screen widgets") {
+        Note("Tap one to put it on your home screen. They update about every half hour, and whenever you use the app.")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Face.entries.forEach { f -> QuietButton(f.title) { if (!Widgets.add(context, f)) vm.message = "Hold an empty spot on your home screen, then choose Widgets and Rep Vitals" } }
+        }
+    }
+    val withPermission = rememberBlePermission(vm)
+    Section("Noise REP") {
+        MainButton(if (vm.repStep == null) "Read my band" else "Working…", enabled = vm.repStep == null) { withPermission { vm.syncBand() } }
+        vm.repStep?.let { Syncing(it, vm.repProgress) }
+        vm.repReport?.let { r -> Line("Steps today", r.stepsToday?.toString() ?: "Not sent"); Line("Readings received", "${r.received.values.sumOf { it.size }}", r.received.values.flatten().distinct().mapNotNull { REP_NAMES[it] }.joinToString()) }
+        Note("Only reads: nothing on the band is changed or deleted. The app also reads it about once an hour in the background to record your sleep, though Android may delay that.")
+        Note("If it isn't found, put it on its powered dock until the light flashes blue. Don't unpair it: that erases the band.", Muted)
+    }
+    Section("Past data", if (vm.saved.history.isEmpty()) null else "${vm.saved.history.size} days") {
+        Note("Bring in earlier days from a Rep Vitals data file.")
+        QuietButton("Import a file") { import.launch(arrayOf("application/json", "text/*", "application/octet-stream")) }
+    }
+    Section("Health Connect (optional)") {
+        if (!vm.healthAvailable) Note("Health Connect isn't available on this phone. Install or update it from the Play Store.")
+        else {
+            Note("Works on the phone, without a Google account. It brings in what NoiseFit shares, plus the phone's own steps.")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MainButton(if (vm.connected) "Change access" else "Allow access") { ask.launch(HealthSource.REQUEST) }
+                QuietButton("Settings") { openHealthConnect() }
+            }
+            if (vm.connected) QuietButton(if (vm.syncing) "Syncing…" else "Sync now", !vm.syncing) { vm.sync() }
+            vm.sources.filter { it.count > 0 || it.problem != null }.forEach { r -> Line(r.type, if (r.count == 0) "None" else "${r.count}", r.problem ?: r.apps.joinToString { appName(context.packageManager, it) }.ifEmpty { null }) }
+        }
+    }
+    Section("Profile") {
+        Line("Age", p.age(LocalDate.now()).f(1)); Line("Height", "${p.heightCm.f(0)} cm"); Line("Weight", "${p.weightKg.f(1)} kg"); Line("Sleep need", hm(p.sleepNeedH))
+        QuietButton(if (editing) "Close" else "Edit profile") { editing = !editing }
+    }
+    if (editing) ProfileForm(p) { vm.setProfile(it); editing = false }
+    Panel {
+        Link(if (more) "Hide technical details" else "Technical details") { more = !more }
+        Link("Delete all data", Bad) { deleting = true }
+    }
+    if (more) Section("Technical details") {
+        val r = vm.repReport
+        if (r == null) Note("Read the band to see details.") else {
+            r.info?.let { Line("Firmware", it.firmware, it.model) }
+            r.received.toSortedMap(reverseOrder()).forEach { (d, m) -> Line(d.format(DAY), "${m.size} series", m.joinToString { REP_NAMES[it] ?: "$it" }) }
+        }
+        if (vm.repUnconfirmed.isNotEmpty()) { Note("Not used in scores yet:"); vm.repUnconfirmed.forEach { Note(it) } }
+    }
+    if (deleting) Question("Delete all data?", "This removes your profile and every reading stored in this app. Data in Health Connect and NoiseFit isn't touched.", "Delete", "Cancel", { deleting = false }) { deleting = false; vm.deleteAll() }
+}
+
+private val REP_NAMES = mapOf(0 to "steps", 2 to "heart rate", 4 to "SpO₂", 8 to "skin temperature", 15 to "sleep", 16 to "naps", 19 to "breathing", 20 to "walks and runs", 21 to "body energy", 22 to "stress", 23 to "battery", 27 to "series 27")
+
+private fun appName(pm: PackageManager, pkg: String) =
+    runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
+
+@Composable
+private fun ProfileForm(old: Profile?, save: (Profile) -> Unit) {
+    var birth by rememberSaveable { mutableStateOf(old?.birth?.format(BIRTH) ?: "") }
+    var male by rememberSaveable { mutableStateOf(old?.male) }
+    var height by rememberSaveable { mutableStateOf(old?.heightCm?.f(0) ?: "") }
+    var weight by rememberSaveable { mutableStateOf(old?.weightKg?.f(1) ?: "") }
+    var need by rememberSaveable { mutableStateOf((old?.sleepNeedH ?: 8.0).f(1)) }
+    val b = runCatching { LocalDate.parse(birth.trim(), BIRTH) }.getOrNull()?.takeIf { it < LocalDate.now().minusYears(10) && it.year > 1905 }
+    fun num(t: String, lo: Double, hi: Double) = t.replace(',', '.').toDoubleOrNull()?.takeIf { it in lo..hi }
+    val h = num(height, 100.0, 250.0); val w = num(weight, 25.0, 300.0); val n = num(need, 5.0, 12.0)
+    Section("About you") {
+        Field("Birth date (DD/MM/YYYY)", birth, b == null, KeyboardType.Text) { birth = it }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Pills(listOf(true, false), male, { if (it) "Male" else "Female" }) { male = it }
+        }
+        Note("Sex is used only to pick the right reference tables.")
+        Field("Height (cm)", height, h == null) { height = it }
+        Field("Weight (kg)", weight, w == null) { weight = it }
+        Field("Sleep you need (hours)", need, n == null) { need = it }
+        MainButton("Save", enabled = b != null && male != null && h != null && w != null && n != null) { save(Profile(b!!, male!!, h!!, w!!, n!!)) }
+    }
+}
+
+private val BIRTH = DateTimeFormatter.ofPattern("d/M/yyyy")
+
+@Composable
+private fun Field(label: String, value: String, bad: Boolean, type: KeyboardType = KeyboardType.Decimal, change: (String) -> Unit) =
+    Entry(label, value, if (bad && value.isNotEmpty()) "" else null, type = type, change = change)
