@@ -191,6 +191,7 @@ internal fun RemindersCard(vm: MainViewModel) {
                 Column(Modifier.weight(1f).padding(end = 12.dp)) { Text(k.title, style = body(16, Ink, 500)); Text(k.about, style = body(14, Muted)) }
                 Toggle(k.title, on) { on = !on; Nudge.set(c, k, on); if (on) vm.saved.profile?.let { Nudge.plan(c, vm.days, it) } }
             } }
+        Note("Wind down buzzes once, long. Charge buzzes three times, short. In gym mode, two buzzes mean your rest is over. It is the phone that buzzes, not the band.", Muted)
         if (!vm.notificationsAllowed) Note("These need notifications, which are off for this app.", Muted)
         NotificationButton(vm)
     }

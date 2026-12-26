@@ -15,8 +15,9 @@ import java.time.ZoneId
 
 /** Two reminders in the evening: wind down before your bedtime, and charge the band if it won't last the night. */
 object Nudge {
-    enum class Kind(val title: String, val about: String) {
-        WIND("Wind down", "45 minutes before the bedtime on your Tonight card"), CHARGE("Charge your band", "In the evening, if the battery may not last until you wake up") }
+    /** [buzz]: the phone's vibration, so you can tell them apart in a pocket. Milliseconds off, on, off, on. The band itself doesn't vibrate for apps. */
+    enum class Kind(val title: String, val about: String, val buzz: LongArray) {
+        WIND("Wind down", "45 minutes before the bedtime on your Tonight card", longArrayOf(0, 600)), CHARGE("Charge your band", "In the evening, if the battery may not last until you wake up", longArrayOf(0, 120, 100, 120, 100, 120)) }
     private fun prefs(c: Context) = c.getSharedPreferences("nudges", Context.MODE_PRIVATE)
     fun on(c: Context, k: Kind) = prefs(c).getBoolean(k.name, true)
     fun set(c: Context, k: Kind, on: Boolean) { prefs(c).edit().putBoolean(k.name, on).apply(); if (k == Kind.WIND && !on) cancel(c) }
@@ -58,9 +59,10 @@ object Nudge {
     private fun send(c: Context, k: Kind, day: LocalDate, text: String) {
         if (!Coach.allowed(c) || sent(c, k) == day.toString()) return
         val nm = c.getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel("reminders", "Reminders", NotificationManager.IMPORTANCE_DEFAULT))
+        val channel = "remind_${k.name}"; nm.deleteNotificationChannel("reminders") // the one both shared before
+        nm.createNotificationChannel(NotificationChannel(channel, k.title, NotificationManager.IMPORTANCE_DEFAULT).apply { enableVibration(true); vibrationPattern = k.buzz })
         val open = PendingIntent.getActivity(c, 71 + k.ordinal, Intent(c, MainActivity::class.java).putExtra("tab", 0).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
-        nm.notify(70 + k.ordinal, Notification.Builder(c, "reminders").setSmallIcon(R.drawable.ic_note).setContentTitle(k.title).setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
+        nm.notify(70 + k.ordinal, Notification.Builder(c, channel).setSmallIcon(R.drawable.ic_note).setContentTitle(k.title).setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
             .setContentIntent(open).setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE).build())
         prefs(c).edit().putString("sent_${k.name}", day.toString()).apply()
     }

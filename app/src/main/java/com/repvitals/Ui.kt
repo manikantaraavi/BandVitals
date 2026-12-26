@@ -107,7 +107,7 @@ private fun Screens(vm: MainViewModel) {
                     Note("Recovery, effort, sleep and biological age from your Noise REP. Everything stays on this phone.")
                     ProfileForm(null) { vm.setProfile(it) }
                     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::openBackup) }
-                    Link("Restore a backup instead") { open.launch(BACKUP_TYPES) }
+                    if (vm.closed != null) Section { OpenLocked(vm) } else Link("Restore a backup instead") { open.launch(BACKUP_TYPES) }
                 } else when (page) {
                     0 -> Today(vm, profile, scroll) { tab = it }
                     1 -> SleepScreen(vm, profile)
@@ -201,7 +201,7 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
     DayTitle(vm, null, if (date == today) vm.lastRead?.let { t -> "Band read ${ago(t)}" + (vm.battery?.let { ". Battery ${it.percent}%" + if (it.charge == 1) ", charging" else "" } ?: "") + if (vm.bluetoothOn) "" else ". Bluetooth is off" } else null)
     vm.battery?.takeIf { date == today && it.percent <= 20 && it.charge != 1 && it.charge != 3 }?.let { Panel { Text("Charge your band", style = body(17, Bad, 600)); Note("Its battery is at ${it.percent}%, so it may not last the night.") } }
     if (vm.repStep != null) Syncing(vm.repStep!!, vm.repProgress) else if (vm.syncing) Busy()
-    if (date == today) TourCard(vm)
+    if (date == today) { TourCard(vm); BackupReminder(vm) }
     if (days.isEmpty() && !vm.syncing) Panel("No readings yet") {
         Note("Read your Noise REP directly, or type in the numbers you see in NoiseFit.")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { MainButton("Connect") { open(4) }; QuietButton("Enter by hand") { editing = true } }
@@ -890,16 +890,16 @@ private fun BackupCard(vm: MainViewModel) {
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::openBackup) }
     val b = vm.backup
     Section("Backup") {
-        b.at?.let { Line("Last saved", ago(it), if (b.auto) "Updated by itself about once a day when you open the app" else null) }
+        b.at?.let { Line("Last saved", ago(it), if (b.auto) "Updated by itself about once a day" else "This place can't be updated by itself, so save again now and then") }
         if (b.failed) Text("The last backup didn't work. The file may have been moved or deleted. Save a new one.", style = body(16, Bad, 600))
         else if (b.at == null) Note("Save everything to one file, so changing phones or removing the app loses nothing. Pick a place outside this phone, such as Google Drive, to survive a lost phone.")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            val name = "bandvitals-backup.zip"
+            val name = BACKUP_NAME
             if (b.at == null || b.failed) MainButton("Save a backup") { save.launch(name) } else QuietButton("Save another") { save.launch(name) }
             QuietButton("Restore") { open.launch(BACKUP_TYPES) }
         }
+        BackupPassword(vm)
         if (b.undo) Link("Undo the last restore") { vm.undoRestore() }
-        Note("The file holds your health data and isn't locked, so keep it private.", Muted)
     }
 }
 

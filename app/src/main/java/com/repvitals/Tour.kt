@@ -32,7 +32,7 @@ object Tour {
         Page("Journal and reminders", "Tap what was part of your day, such as late coffee.", listOf("After five nights with it and five without, you see how your sleep score differs.", "In the evening the app can remind you to wind down or to charge the band."), "Open Today", 0),
         Page("AI on your phone", ai, listOf("AI only rewrites the daily note. Scores never use it.", "You can change the model or switch AI off at any time."), "Open AI settings", 4),
         Page("Only the permissions it needs", "Bluetooth is for reading your band. The others are your choice.", listOf("Notifications: your daily note and reminders.", "Physical activity: phone steps while the band is off.", "Health Connect: reads what other health apps saved there."), "See them all", 4),
-        Page("Your data stays yours", "All of it is on this phone. The app has no internet access and needs no account.", listOf("Save a backup in the Band tab, so a lost phone doesn't mean lost data.", "Check for updates there too. Your browser does the download.", "Scores are estimates, not medical advice."), "Open Band", 4))
+        Page("Your data stays yours", "All of it is on this phone. The app has no internet access and needs no account.", listOf("Save a backup in the Band tab, with a password if you like, so a lost phone doesn't mean lost data.", "Check for updates there too. Your browser does the download.", "Scores are estimates, not medical advice."), "Open Band", 4))
 
     /** What the AI page says about this phone. */
     internal fun ai(nano: Nano, model: String?, fits: Boolean) = when {

@@ -1,10 +1,38 @@
+<p align="center"><img src="docs/images/banner.png" alt="BandVitals. Your band. Your data. Your phone. Three screens of the app: sleep, today in dark colours and today in light colours." width="100%"></p>
+
 # BandVitals
 
-An Android app that reads a Noise REP fitness band directly over Bluetooth and shows recovery, sleep, naps, effort, steps, a biological age estimate and more. It is made for personal use and isn't linked to Noise.
+**Your band. Your data. Your phone.**
+
+An Android app that reads a Noise REP fitness band directly over Bluetooth. No account, no ads, no subscription, and no internet access.
+
+**[Download the newest version](https://github.com/manikantaraavi/BandVitals/releases/latest/download/BandVitals-arm64.apk)** for nearly every phone since 2017, or [pick another file](#which-file-to-download).
+
+<p align="center">
+<img src="docs/images/today.png" width="24%" alt="Today: recovery with the reason, sleep, effort and steps">
+<img src="docs/images/sleep.png" width="24%" alt="Sleep: time asleep and what the sleep score is made of">
+<img src="docs/images/activity.png" width="24%" alt="Activity: effort against today's target, and gym mode">
+<img src="docs/images/trends.png" width="24%" alt="Trends: recovery over 30 days, and biological age">
+</p>
+<p align="center"><sub>Real screens of the app, with made-up readings.</sub></p>
+
+## What you get
+
+- **Recovery, sleep and naps**, with the reasons behind each score
+- **Effort and steps**, with a daily target. The phone can fill in steps while the band is off.
+- **Live heart rate** and a gym mode that tells you when your pulse is calm enough for the next set
+- **Biological age estimate**, trends, a journal and a weekly story
+- **A daily note**, written by fixed rules or by an AI model on your phone
+- **Backup** to a file you choose, with a password if you like
+
+## Good to know
 
 - **Private.** The app has no internet permission, so it can't send your readings anywhere. They leave the phone only in a backup or log file that you save yourself.
 - **Read only.** It never changes, resets or deletes anything on the band.
 - **Not medical.** Scores and the biological age are estimates.
+- **Early.** It has been used with one band and one phone so far. Reports from other phones are welcome under Issues.
+- **Set up first.** Pair the band in NoiseFit once before you use this app.
+- **Not linked to Noise.** This is a personal project.
 
 ## Which file to download
 
@@ -21,6 +49,10 @@ It needs Android 8 or newer. Android asks you to allow installs from your browse
 ## Updates
 
 In the app, open **Band > Update** and tap **Check for updates**. A page in your browser says whether there is a newer version and downloads it. Android installs it over the old one, keeping your data. Every change to the code that passes the tests becomes a new release.
+
+## Backup
+
+In **Band > Backup** you save everything to one file, in a place you choose, such as Google Drive. The app then updates that file about once a day by itself. You can lock it with a password (AES-256). A forgotten password can't be recovered. Restoring works on a new phone too, and can be undone.
 
 ## AI notes
 

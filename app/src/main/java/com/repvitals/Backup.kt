@@ -49,7 +49,7 @@ object Backup {
         c.getSharedPreferences("look", 0).getString("mode", null)?.let { put("mode", it) }
         c.getSharedPreferences("cards", 0).let { p -> for (k in listOf("order", "folded")) p.getString(k, null)?.let { put("cards_$k", it) } }
         c.getSharedPreferences("nudges", 0).let { p -> for (k in Nudge.Kind.entries) if (p.contains(k.name)) put("nudge_${k.name}", p.getBoolean(k.name, true)) }
-        put("writer", LocalAi.writer(c).name)
+        put("writer", LocalAi.writer(c).name); put("toured", c.getSharedPreferences("look", 0).getBoolean("toured", false))
     }
 
     private fun InputStream.upTo(n: Int): ByteArray { val o = ByteArrayOutputStream(); val b = ByteArray(64 * 1024)
@@ -113,6 +113,7 @@ object Backup {
         s.optString("mode").takeIf { x -> Mode.entries.any { it.name == x } }?.let { c.getSharedPreferences("look", 0).edit().putString("mode", it).apply() }
         c.getSharedPreferences("cards", 0).edit().clear().apply { for (k in listOf("order", "folded")) if (s.has("cards_$k")) putString(k, s.optString("cards_$k").take(400)) }.apply()
         c.getSharedPreferences("nudges", 0).edit().apply { for (k in Nudge.Kind.entries) if (s.has("nudge_${k.name}")) putBoolean(k.name, s.optBoolean("nudge_${k.name}", true)) else remove(k.name) }.apply()
+        if (s.optBoolean("toured")) c.getSharedPreferences("look", 0).edit().putBoolean("toured", true).apply()
         // The model file itself isn't in a backup.
         LocalAi.Writer.entries.firstOrNull { it.name == s.optString("writer") }?.let { LocalAi.pick(c, if (it == LocalAi.Writer.FILE && LocalAi.name(c) == null) LocalAi.Writer.BEST else it) }
     }
@@ -123,10 +124,19 @@ object Backup {
     fun savedAt(c: Context): Long? = prefs(c).getLong("at", 0).takeIf { it > 0 }
     fun failed(c: Context) = prefs(c).getBoolean("failed", false)
     fun read(c: Context, u: Uri): ByteArray = (c.contentResolver.openInputStream(u) ?: throw BackupException("Couldn't open that file")).use { it.upTo(LIMIT) }
+    private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
+    private fun unhex(s: String) = ByteArray(s.length / 2) { s.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+    /** The key made from your password, kept in the app's own storage so the daily backup can be locked without asking you. */
+    fun key(c: Context): Lock.Key? = prefs(c).let { p -> val s = p.getString("salt", null); val k = p.getString("key", null); if (s == null || k == null) null else runCatching { Lock.Key(unhex(s), unhex(k)) }.getOrNull() }
+    fun lock(c: Context, k: Lock.Key?) = prefs(c).edit().apply { if (k == null) { remove("salt"); remove("key") } else { putString("salt", hex(k.salt)); putString("key", hex(k.bytes)) } }.apply()
+    /** No backup although there is something to lose. "Not now" is good for a month. */
+    fun missing(c: Context, days: Int, now: Long = System.currentTimeMillis()) = savedAt(c) == null && days >= 7 && now - prefs(c).getLong("later", 0) > 30 * 86_400_000L
+    fun later(c: Context, now: Long = System.currentTimeMillis()) = prefs(c).edit().putLong("later", now).apply()
+
     /** Writes the backup and reads it back, so "saved" means it can really be restored. */
-    fun write(c: Context, u: Uri) {
+    @Synchronized fun write(c: Context, u: Uri) {
         try {
-            val b = make(c); (c.contentResolver.openOutputStream(u, "wt") ?: throw BackupException("Couldn't write to that file")).use { it.write(b) }
+            val b = make(c).let { plain -> key(c)?.let { Lock.close(plain, it) } ?: plain }; (c.contentResolver.openOutputStream(u, "wt") ?: throw BackupException("Couldn't write to that file")).use { it.write(b) }
             if (!read(c, u).contentEquals(b)) throw BackupException("The backup didn't save completely. Try another place.")
             prefs(c).edit().putLong("at", System.currentTimeMillis()).putBoolean("failed", false).apply()
         } catch (e: Exception) { prefs(c).edit().putBoolean("failed", true).apply(); throw e }

@@ -59,6 +59,22 @@ class BackupTest {
         // A name may not lead out of the app's own folder.
         Backup.restore(c, zip(m + mapOf("rep_raw/../../evil.bin" to byteArrayOf(1), "../evil" to byteArrayOf(1), "log/evil.txt" to byteArrayOf(1)))); assertTrue(c.filesDir.parentFile!!.walk().none { "evil" in it.name })
     }
+    @Test fun aLockedBackupOpensOnlyWithItsPassword() {
+        fill(); val plain = Backup.make(c); val k = Lock.key("correct horse"); val b = Lock.close(plain, k); assertTrue(Lock.locked(b)); assertFalse(Lock.locked(plain)); assertFalse("no readable name inside", "vitals" in String(b, Charsets.ISO_8859_1))
+        assertArrayEquals(plain, Lock.open(b, Lock.key("correct horse", Lock.salt(b)))); assertFalse("the same data never looks the same", b.contentEquals(Lock.close(plain, k)))
+        try { Lock.open(b, Lock.key("Correct horse", Lock.salt(b))); fail() } catch (e: BackupException) { assertTrue("password" in e.message!!) }
+        listOf(9, 30, 60, b.size - 1).forEach { i -> val bad = b.copyOf().also { it[i] = (it[i] + 1).toByte() }; try { Lock.open(bad, Lock.key("correct horse", Lock.salt(bad))); fail("$i") } catch (e: BackupException) { } }
+        try { Backup.check(b); fail() } catch (e: BackupException) { }
+    }
+    @Test fun aPasswordLocksTheDailyFileToo() {
+        fill(); val f = File(c.cacheDir, "locked.zip").apply { writeText("") }; val u = Uri.fromFile(f); val k = Lock.key("long enough"); Backup.lock(c, k); Backup.write(c, u); assertTrue(Lock.locked(f.readBytes()))
+        assertEquals(2, Backup.check(Lock.open(f.readBytes(), Lock.key("long enough", Lock.salt(f.readBytes())))).days)
+        Backup.lock(c, null); Backup.write(c, u); assertFalse(Lock.locked(f.readBytes())); assertEquals(2, Backup.check(f.readBytes()).days)
+    }
+    @Test fun youAreRemindedOnlyWhenThereIsSomethingToLose() {
+        val now = System.currentTimeMillis(); assertFalse(Backup.missing(c, 3)); assertTrue(Backup.missing(c, 7)); Backup.later(c, now); assertFalse(Backup.missing(c, 20, now + 86_400_000L)); assertTrue(Backup.missing(c, 20, now + 31 * 86_400_000L))
+        fill(); Backup.write(c, Uri.fromFile(File(c.cacheDir, "r.zip").apply { writeText("") })); assertFalse(Backup.missing(c, 90, now + 90 * 86_400_000L))
+    }
     @Test fun aStopHalfwayKeepsTheOldData() {
         fill(); val aside = File(c.filesDir, "restore_old").apply { mkdirs() }
         // The phone went off after the readings were swapped, before the scores were.

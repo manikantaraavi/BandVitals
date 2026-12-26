@@ -39,6 +39,10 @@ class NudgeTest {
         val at = Nudge.windAt(Insights.tonight(late, 8.0, t).bed, t.atTime(18, 0))!!; assertTrue("$at", at.toLocalDate() == t.plusDays(1) && at.hour >= 4)
         Nudge.plan(c, late, p, t.atTime(18, 0)); Nudge.wind(c, at); assertEquals(t.toString(), Nudge.sent(c, Nudge.Kind.WIND))
     }
+    @Test fun eachReminderHasItsOwnBuzz() {
+        Nudge.charge(c, 10, 20.0, 7.0, t.atTime(20, 0)); val nm = c.getSystemService(NotificationManager::class.java); assertArrayEquals(Nudge.Kind.CHARGE.buzz, nm.getNotificationChannel("remind_CHARGE").vibrationPattern); assertTrue(nm.getNotificationChannel("remind_CHARGE").shouldVibrate())
+        assertEquals(2, Nudge.Kind.entries.map { it.buzz.toList() }.distinct().size); Nudge.Kind.entries.forEach { k -> assertTrue("starts at once, ends within a second", k.buzz[0] == 0L && k.buzz.all { it >= 0 } && k.buzz.sum() <= 1000) }
+    }
     @Test fun aCutOffCopyIsRemoved() { val f = java.io.File(LocalAi.file(c).path + ".tmp").apply { parentFile!!.mkdirs(); writeText("x") }; LocalAi.sweep(c); assertFalse(f.exists()) }
     @Test fun deletingEverythingLeavesNoNote() {
         fillDays(c); LocalAi.pick(c, LocalAi.Writer.RULES); val vm = MainViewModel(c as android.app.Application); vm.refreshNote(); vm.deleteAll(); shadowOf(android.os.Looper.getMainLooper()).idle()

@@ -35,6 +35,8 @@ class RepJob : JobService() {
             if (isActive) runCatching { remind() }
             if (isActive) runCatching { note() }
             if (isActive) runCatching { Widgets.refresh(this@RepJob) }
+            // Not from the short alarm job: a cloud folder can take a while.
+            if (isActive && !alarm && Backup.due(this@RepJob)) runCatching { if (Store(this@RepJob).load().profile != null) { Backup.write(this@RepJob, Backup.file(this@RepJob)!!); RepLog.add(this@RepJob, RepLog.What.BACKUP, "auto" to true) } }.onFailure { RepLog.fault(this@RepJob, RepLog.What.BACKUP_FAILED, it) }
             RepLog.add(this@RepJob, RepLog.What.JOB_END, "alarm" to alarm)
             if (isActive) jobFinished(params, false)
         }

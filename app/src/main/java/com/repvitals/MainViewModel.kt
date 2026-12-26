@@ -341,7 +341,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var today by mutableStateOf(LocalDate.now()); private set
     /** The day every tab shows. It moves on with midnight unless an earlier day was picked. */
     var date by mutableStateOf(LocalDate.now())
-    fun shown() { visible = true; val d = LocalDate.now(); if (d != today) { if (date == today) date = d; today = d } }
+    fun shown() { visible = true; showBackup(); val d = LocalDate.now(); if (d != today) { if (date == today) date = d; today = d } }
     /** Off screen the band is released, so NoiseFit can use it. A recording keeps it, and [turning] the phone changes nothing. */
     fun hidden(turning: Boolean = false) { if (turning) return; if (visible) refreshWidgets(); visible = false; if (!live.running) { bandJob?.cancel(); liveJob?.cancel() } }
 
@@ -427,12 +427,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun deleteAll() { extras = Extras(); battery = null; batteryAt = null; power = Power(emptyList()); naps = emptyList(); Calibrate.clear(getApplication()); bandJob?.cancel(); syncJob?.cancel(); lastRead = null; Coach.clear(getApplication()); note = null; noteFacts = emptyList(); RepJob.cancel(getApplication()); ble.close(); stopRepLive(); repRaw.clear(); phoneSteps.clear(); timedSteps = emptyList(); pulse = emptyMap(); trace = emptyList(); repReport = null; repUnconfirmed = emptyList(); discardLive(); sources = emptyList(); water.clear(); journal.clear(); closeGym(); LocalAi.clear(getApplication()); modelName = null; noteJob?.cancel(); LocalAi.pick(getApplication(), LocalAi.Writer.BEST); writer = LocalAi.Writer.BEST; Nudge.clear(getApplication()); Cards.reset(getApplication()); Backup.clear(getApplication()); showBackup(); Goals.clear(getApplication()); RepLog.clear(getApplication()); update(Saved()); store.deleteCopies() }
     // ---- Backup --------------------------------------------------------------------------
     /** [auto]: the app refreshes the file by itself. */
-    class BackupState(val at: Long?, val auto: Boolean, val failed: Boolean, val undo: Boolean)
-    private fun backupState() = getApplication<Application>().let { c -> BackupState(Backup.savedAt(c), Backup.file(c) != null, Backup.failed(c), Backup.canUndo(c)) }
+    class BackupState(val at: Long?, val auto: Boolean, val failed: Boolean, val undo: Boolean, val locked: Boolean)
+    private fun backupState() = getApplication<Application>().let { c -> BackupState(Backup.savedAt(c), Backup.file(c) != null, Backup.failed(c), Backup.canUndo(c), Backup.key(c) != null) }
     var backup by mutableStateOf(backupState()); private set
     private fun showBackup() { backup = backupState() }
     /** A checked backup waiting for your yes. */
-    class Waiting(val info: Backup.Info, val bytes: ByteArray)
+    class Waiting(val info: Backup.Info, val bytes: ByteArray, val key: Lock.Key? = null)
     var waiting by mutableStateOf<Waiting?>(null)
     private var backingUp = false
     private fun words(e: Exception, other: String) = if (e is BackupException) e.message!! else other
@@ -454,10 +454,32 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
     fun openBackup(uri: android.net.Uri) = viewModelScope.launch {
-        try { waiting = withContext(Dispatchers.IO) { val b = Backup.read(getApplication(), uri); Waiting(Backup.check(b), b) } }
+        try { waiting = withContext(Dispatchers.IO) { val b = Backup.read(getApplication(), uri); if (Lock.locked(b)) { closed = b; null } else Waiting(Backup.check(b), b) } }
         catch (e: CancellationException) { throw e } catch (e: Exception) { message = words(e, "Couldn't open that file") }
     }
-    fun restoreBackup() { val w = waiting ?: return; waiting = null; swap("Restored ${w.info.days} days") { Backup.restore(it, w.bytes) } }
+    /** A locked backup waiting for its password. */
+    var closed by mutableStateOf<ByteArray?>(null)
+    var unlocking by mutableStateOf(false); private set
+    var wrong by mutableStateOf<String?>(null)
+    fun unlock(password: String) { val b = closed ?: return; if (unlocking) return; unlocking = true; wrong = null
+        viewModelScope.launch {
+            try { val w = withContext(Dispatchers.Default) { val k = Lock.key(password, Lock.salt(b)); val plain = Lock.open(b, k); Waiting(Backup.check(plain), plain, k) }; if (closed === b) { closed = null; waiting = w } }
+            catch (e: CancellationException) { throw e } catch (e: Exception) { wrong = words(e, "Couldn't open that file") } finally { unlocking = false }
+        } }
+    /** Locks every backup from now on, or no longer when [password] is null. The file you already chose is written again at once. */
+    fun lockBackup(password: String?) = viewModelScope.launch {
+        val c = getApplication<Application>(); unlocking = true
+        try {
+            val k = password?.let { withContext(Dispatchers.Default) { Lock.key(it) } }; Backup.lock(c, k); val f = Backup.file(c)
+            message = if (f == null) { if (k != null) "Password set. Save a new backup to use it." else "Password removed. New backups aren't locked." }
+                else { withContext(Dispatchers.IO) { Backup.write(c, f) }; if (k != null) "Your backup is locked now" else "Your backup isn't locked any more" }
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { RepLog.fault(c, RepLog.What.BACKUP_FAILED, e); message = words(e, "Couldn't write the backup. Save a new one.") } finally { unlocking = false }
+        showBackup()
+    }
+    val backupMissing get() = backup.at == null && Backup.missing(getApplication(), days.count { it.value.isNotEmpty() })
+    fun backupLater() { Backup.later(getApplication()); showBackup() }
+    // A phone that was given a locked backup keeps locking its own.
+    fun restoreBackup() { val w = waiting ?: return; waiting = null; swap("Restored ${w.info.days} days") { Backup.restore(it, w.bytes); if (w.key != null && Backup.key(it) == null) Backup.lock(it, w.key) } }
     fun undoRestore() = swap("Your earlier data is back") { Backup.undo(it) }
     private fun swap(done: String, work: (Application) -> Unit) = viewModelScope.launch {
         val c = getApplication<Application>()
