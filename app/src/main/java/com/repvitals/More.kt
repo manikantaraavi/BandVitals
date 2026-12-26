@@ -256,6 +256,8 @@ private fun open(c: android.content.Context, m: Model, vm: MainViewModel) { runC
 internal object Update {
     const val PAGE = "https://github.com/manikantaraavi/BandVitals/releases/latest"
     fun file(abis: List<String>) = when { "arm64-v8a" in abis -> "BandVitals-arm64.apk"; "armeabi-v7a" in abis && "x86_64" !in abis && "x86" !in abis -> "BandVitals-older-32bit.apk"; else -> "BandVitals-universal.apk" }
+    /** The browser draws this page over the app, so the app itself needs no internet access. A browser that can't do that opens it the usual way. */
+    fun sheet(url: String) = Intent(Intent.ACTION_VIEW, Uri.parse(url)).putExtras(android.os.Bundle().apply { putBinder("android.support.customtabs.extra.SESSION", null) }).putExtra("android.support.customtabs.extra.TITLE_VISIBILITY", 1)
     fun link(version: String?, abis: List<String>) = "https://manikantaraavi.github.io/BandVitals/update.html?v=${version.orEmpty()}&file=${file(abis)}"
 }
 
@@ -264,12 +266,12 @@ internal object Update {
 internal fun UpdateCard(vm: MainViewModel) {
     val c = LocalContext.current; val abis = remember { android.os.Build.SUPPORTED_ABIS.toList() }
     val version = remember { runCatching { c.packageManager.getPackageInfo(c.packageName, 0).versionName }.getOrNull() }
-    fun go(url: String) { runCatching { c.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.onFailure { vm.message = "No browser found. The address is $url" } }
+    fun go(url: String) { runCatching { c.startActivity(Update.sheet(url)) }.onFailure { vm.message = "No browser found. The address is $url" } }
     Section("Update") {
         version?.let { Line("Your version", it) }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             MainButton("Check for updates") { go(Update.link(version, abis)) }; QuietButton("See what's new") { go(Update.PAGE) } }
-        Note("Opens a page in your browser that tells you if there is a newer version, and downloads it if you want. It gets only the version number and which file suits your phone.", Muted)
+        Note("Opens a page over the app that tells you if there is a newer version, and downloads it if you want. Your browser loads it, because the app has no internet access. The page gets only the version number and which file suits your phone.", Muted)
     }
 }
 

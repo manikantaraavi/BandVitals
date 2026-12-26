@@ -32,6 +32,9 @@ class DayLogTest {
         assertEquals(DayLog.Match(80.0, 40.0), DayLog.match(feel, ::score)); assertTrue(DayLog.match(feel, ::score)!!.fits); assertFalse(DayLog.match(feel) { 60 }!!.fits); assertNull(DayLog.match(feel - t, ::score)); assertNull(DayLog.match(feel) { null })
         assertNotNull(DayLog.clash(5, 20)); assertNotNull(DayLog.clash(1, 90)); assertNull(DayLog.clash(3, 20)); assertNull(DayLog.clash(5, 50)); assertNull(DayLog.clash(null, 20))
     }
+    @Test fun updatesOpenOverTheApp() {
+        val i = Update.sheet(Update.link("1.1.18", listOf("arm64-v8a"))); assertEquals(android.content.Intent.ACTION_VIEW, i.action); assertTrue("asks the browser for a sheet", i.extras!!.containsKey("android.support.customtabs.extra.SESSION")); assertEquals("manikantaraavi.github.io", i.data!!.host)
+    }
     @Test fun theAlarmIsSilentAndOnTime() {
         fun at(w: Double) = SilentAlarm.intent(w).let { it.getIntExtra(AlarmClock.EXTRA_HOUR, -1) to it.getIntExtra(AlarmClock.EXTRA_MINUTES, -1) }
         assertEquals(6 to 55, at(6.0 + 55 / 60.0)); assertEquals(23 to 30, at(-.5)); assertEquals(0 to 0, at(24.0)); val i = SilentAlarm.intent(7.0); assertTrue(i.getBooleanExtra(AlarmClock.EXTRA_VIBRATE, false)); assertEquals("silent", i.getStringExtra(AlarmClock.EXTRA_RINGTONE))

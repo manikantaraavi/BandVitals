@@ -51,7 +51,7 @@ It needs Android 8 or newer. Android asks you to allow installs from your browse
 
 ## Updates
 
-In the app, open **Band > Update** and tap **Check for updates**. A page in your browser says whether there is a newer version and downloads it. Android installs it over the old one, keeping your data. Every change to the code that passes the tests becomes a new release.
+In the app, open **Band > Update** and tap **Check for updates**. A page opens over the app, says whether there is a newer version and downloads it. Your browser loads it, so the app still needs no internet access. Android installs it over the old one, keeping your data. Every change to the code that passes the tests becomes a new release.
 
 ## Backup
 

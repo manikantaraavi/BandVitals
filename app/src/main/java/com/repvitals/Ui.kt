@@ -345,7 +345,7 @@ private fun TonightCard(days: Days, p: Profile, date: LocalDate, say: (String) -
             if (picked != null) Link("Back to my usual wake time") { picked = null } else Note("Slide the bar to try another wake-up time.", Muted)
             val c = LocalContext.current
             QuietButton("Silent alarm for ${clock(wake)}") { if (!SilentAlarm.set(c, wake)) say("No clock app on this phone took the alarm") }
-            Note("Your phone buzzes without sound, so keep it near you. Check in the clock app that the alarm is set to vibrate. The band can't buzz for this.", Muted)
+            Note("An alarm in your phone's clock app that buzzes without sound, so keep the phone right next to you. Check in the clock app that the alarm is set to vibrate. To feel it on your wrist, look for the alarm in NoiseFit instead.", Muted)
         } else Note("A bedtime appears after 5 nights with a wake-up time.")
         var why by rememberSaveable { mutableStateOf(false) }
         Column {
