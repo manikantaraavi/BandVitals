@@ -26,7 +26,9 @@ class RepJob : JobService() {
             // Any failure (out of range, busy, permission removed) just waits for the next hour.
             runCatching {
                 val saved = Store(this@RepJob).load()
-                if (saved.profile != null && saved.bandAddress != null)
+                // While you sleep, every third hour is enough: the band keeps its readings until the morning.
+                val quiet = !alarm && java.time.LocalTime.now().hour.let { it == 23 || it < 6 } && (RepRaw(this@RepJob).lastRead() ?: 0L) > System.currentTimeMillis() - 170 * 60_000L
+                if (!quiet && saved.profile != null && saved.bandAddress != null)
                     withTimeoutOrNull(if (alarm) 50_000L else 4 * 60_000L) { RepBand(this@RepJob).sync(saved.bandAddress, RepRaw(this@RepJob), search = false, all = false) {} }
             }
             runCatching { PhoneSteps(this@RepJob).sample() }
@@ -46,6 +48,8 @@ class RepJob : JobService() {
         val raw = RepRaw(this); val from = today.minusDays(30); val all = raw.load(from.minusDays(1))
         val read = Calibrate.days(this, all, saved, from).first
         // Without the band's own sleep record, a breath in the last hour may mean you're still asleep.
+        // Up at 4 may only be a break: before 7, wait until you have been up for an hour.
+        if (slot == Coach.Slot.MORNING && now.hour < 7 && read[today]?.get(Metric.WAKE)?.let { now.hour + now.minute / 60.0 < it + 1 } != false) return
         if (slot == Coach.Slot.MORNING && Metric.AWAKE !in read[today].orEmpty() && all.any { s -> s.metric == RepProtocol.M_BREATH && RepProtocol.slots(s).any { it.first > now.minusMinutes(60) } }) return
         Coach.notify(this, saved.with(read, PhoneSteps(this).unworn(emptyList(), all, from, raw.stepsRead()), false).merged(), p, slot,
             battery = raw.batteryLog().lastOrNull()?.takeIf { it.second.charge != 1 && it.first > System.currentTimeMillis() - 6 * 3_600_000 }?.second?.percent)

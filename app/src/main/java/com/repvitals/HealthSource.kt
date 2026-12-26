@@ -79,16 +79,16 @@ class HealthSource(private val context: Context) {
         val vo2 = read(Vo2MaxRecord::class) { it.time }
 
         // Sleep belongs to the day you wake up.
-        val sleepByDay = sleep.groupBy { it.endTime.day() }
-        sleepByDay.forEach { (d, all) ->
-            // The night is the longest sleep with whatever closely follows or precedes it; the rest are naps.
-            val sessions = mainSleep(all, { it.startTime }, { it.endTime })
-            (all - sessions.toSet()).forEach { s ->
-                val h = hours(s.startTime, s.endTime) - s.stages.filter { it.stage in AWAKE_STAGES }.sumOf { hours(it.startTime, it.endTime) }
-                val to = RepProtocol.napDay(s.startTime.atZone(zone).toLocalDateTime())
-                if (h >= .15 && to >= first) days.getOrPut(to) { mutableMapOf() }.let { it[Metric.NAP] = (it[Metric.NAP] ?: 0.0) + h }
-            }
+        // The night is the longest sleep with whatever closely follows or precedes it; the rest are naps.
+        val byNight = mainSleeps(sleep, { it.startTime }, { it.endTime }, zone); val inNight = byNight.values.flatten().toSet()
+        sleep.filter { it !in inNight }.forEach { s ->
+            val h = hours(s.startTime, s.endTime) - s.stages.filter { it.stage in AWAKE_STAGES }.sumOf { hours(it.startTime, it.endTime) }
+            val to = RepProtocol.napDay(s.startTime.atZone(zone).toLocalDateTime())
+            if (h >= .15 && to >= first) days.getOrPut(to) { mutableMapOf() }.let { it[Metric.NAP] = (it[Metric.NAP] ?: 0.0) + h }
+        }
+        byNight.forEach { (d, sessions) ->
             var asleep = 0.0; var awake = 0.0; var deep = 0.0; var rem = 0.0; var staged = true
+            awake += sessions.zipWithNext { a, b -> hours(a.endTime, b.startTime) }.sum() // up between two parts
             sessions.forEach { s ->
                 val awakeH = s.stages.filter { it.stage in AWAKE_STAGES }.sumOf { hours(it.startTime, it.endTime) }
                 asleep += (hours(s.startTime, s.endTime) - awakeH).coerceAtLeast(0.0)
@@ -98,9 +98,7 @@ class HealthSource(private val context: Context) {
                 if (s.stages.isEmpty()) staged = false
             }
             put(d, Metric.SLEEP, asleep)
-            // The main sleep sets the bedtime; naps don't.
-            sessions.maxBy { hours(it.startTime, it.endTime) }.let { s -> val start = d.atStartOfDay(zone).toInstant()
-                put(d, Metric.BED, java.time.Duration.between(start, s.startTime).seconds / 3600.0); put(d, Metric.WAKE, java.time.Duration.between(start, s.endTime).seconds / 3600.0) }
+            d.atStartOfDay(zone).toInstant().let { put(d, Metric.BED, java.time.Duration.between(it, sessions.first().startTime).seconds / 3600.0); put(d, Metric.WAKE, java.time.Duration.between(it, sessions.last().endTime).seconds / 3600.0) }
             if (staged) { put(d, Metric.AWAKE, awake); if (deep + rem > 0) { put(d, Metric.DEEP, deep); put(d, Metric.REM, rem) } }
         }
 
@@ -126,7 +124,7 @@ class HealthSource(private val context: Context) {
             list.groupBy { it.first }.values.maxByOrNull { it.size }.orEmpty().sortedBy { it.second }
         val hrByDay = samples.groupBy { it.second.day() }.mapValues { densest(it.value) }
         // Resting HR: the low end during sleep (same definition as the band reader), unless the source app reports one.
-        sleepByDay.forEach { (d, sessions) ->
+        byNight.forEach { (d, sessions) ->
             val s = densest(samples.filter { x -> sessions.any { x.second >= it.startTime && x.second <= it.endTime } })
             if (s.size >= 10) put(d, Metric.RHR, percentile(s.map { it.third }, .10))
         }
@@ -158,15 +156,15 @@ private val AWAKE_STAGES = setOf(SleepSessionRecord.STAGE_TYPE_AWAKE, SleepSessi
 private fun hours(a: Instant, b: Instant) = Duration.between(a, b).toMillis() / 3_600_000.0
 internal fun percentile(v: List<Double>, p: Double) = v.sorted().let { it[((it.size - 1) * p).toInt()] }
 
-/** Two apps can log the same night or workout; keep the longest of any overlapping group. */
-internal fun <T> mainSleep(all: List<T>, start: (T) -> Instant, end: (T) -> Instant): List<T> {
-    val l = all.sortedBy(start); val top = l.indices.maxBy { Duration.between(start(l[it]), end(l[it])) }
-    var a = top; var b = top; val near = Duration.ofHours(2)
-    while (a > 0 && Duration.between(end(l[a - 1]), start(l[a])) <= near) a--
-    while (b < l.lastIndex && Duration.between(end(l[b]), start(l[b + 1])) <= near) b++
-    return l.subList(a, b + 1).toList()
+/** Each day's night, with every part of it in order, by the same rule as the band's own records. */
+internal fun <T> mainSleeps(all: List<T>, start: (T) -> Instant, end: (T) -> Instant, zone: ZoneId): Map<LocalDate, List<T>> {
+    fun at(i: Instant) = i.atZone(zone).toLocalDateTime()
+    fun length(l: List<T>) = l.sumOf { hours(start(it), end(it)) }
+    return all.sortedBy(start).fold(mutableListOf<MutableList<T>>()) { l, x -> if (l.isNotEmpty() && RepProtocol.joins(at(end(l.last().last())), at(start(x)))) l.last() += x else l += mutableListOf(x); l }
+        .filter { !RepProtocol.onlyNap(at(start(it.first())), length(it)) }.groupBy { RepProtocol.nightDay(at(start(it.first())), at(end(it.last()))) }.mapValues { (_, l) -> l.maxBy(::length) }
 }
 
+/** Two apps can log the same night or workout; keep the longest of any overlapping group. */
 internal fun <T> distinctSessions(all: List<T>, start: (T) -> Instant, end: (T) -> Instant): List<T> {
     val kept = mutableListOf<T>()
     all.sortedByDescending { Duration.between(start(it), end(it)) }.forEach { s ->

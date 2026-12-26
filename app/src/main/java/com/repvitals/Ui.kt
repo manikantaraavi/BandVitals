@@ -482,6 +482,8 @@ private fun SleepScreen(vm: MainViewModel, p: Profile) {
         Figure(hm(slept + (nap ?: 0.0)), 64)
         if (nap != null) { Line(night, hm(slept)); Line("Nap", hm(nap)) }
         Note((if (Metric.BED in day && Metric.WAKE in day) "${clock(day.getValue(Metric.BED))} to ${clock(day.getValue(Metric.WAKE))}. " else "") + "Your need is ${hm(p.sleepNeedH)}.")
+        vm.extras.nights[date]?.parts?.takeIf { it.size > 1 && Metric.SLEEP !in vm.saved.manual[date].orEmpty() }?.let { l -> fun at(t: java.time.LocalDateTime) = clock(t.hour + t.minute / 60.0)
+            Line("Slept in ${l.size} parts", hm(l.zipWithNext { a, b -> java.time.Duration.between(a.second, b.first).toMinutes() }.sum() / 60.0) + " up", l.joinToString(", ") { "${at(it.first)} to ${at(it.second)}" }) }
         Scale(score?.value, Tone.NIGHT, (1L..30L).mapNotNull { Scoring.sleep(days, date.minusDays(it), p.sleepNeedH)?.value }, spoken = "Sleep score ${score?.value ?: "not available"} out of 100, with your last 30 nights marked")
         Line("Sleep score", score?.value?.toString() ?: "–", if (vm.saved.sleepIsEstimate(date)) "Estimated from your overnight breathing: the band's full sleep record wasn't available" else null)
         score?.parts?.forEach { Line(it.name, "${it.impact.f(0)} of ${it.of}", it.detail) }

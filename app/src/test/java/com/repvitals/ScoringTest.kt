@@ -238,7 +238,7 @@ class ScoringTest {
         assertEquals(1.42, RepProtocol.daily(listOf(sleep(0.0, 6.5), sleep(15.0, 16.42), listed(d, 15.0 to 16.42)), null, z).getValue(d).getValue(Metric.NAP), .01)
         assertEquals(d, RepProtocol.napDay(d.atTime(17, 59))); assertEquals(d.plusDays(1), RepProtocol.napDay(d.atTime(18, 0)))
         val i = { h: Double -> Instant.ofEpochSecond(s(h)) }
-        assertEquals(listOf(0.0 to 3.0, 4.0 to 7.0), mainSleep(listOf(0.0 to 3.0, 4.0 to 7.0, 15.0 to 16.0), { i(it.first) }, { i(it.second) }))
+        assertEquals(mapOf(d to listOf(0.0 to 3.0, 4.0 to 7.0)), mainSleeps(listOf(0.0 to 3.0, 4.0 to 7.0, 15.0 to 16.0), { i(it.first) }, { i(it.second) }, z))
     }
 
     @Test fun batteryIsReadAndJudged() {

@@ -37,7 +37,7 @@ data class Saved(
             val old = band[d].orEmpty()
             val new = if (isNap(old, v)) v - SLEEP_SET + (Metric.NAP to maxOf(v.getValue(Metric.SLEEP), v[Metric.NAP] ?: 0.0)) else if (Metric.AWAKE in old && Metric.AWAKE !in v) v - SLEEP_SET else v // keep the full record over an estimate
             // A full reading that no longer has a load, HRV or nap for the day replaces the older one that did.
-            (if (v.size > 1) old - (setOf(Metric.TRIMP, Metric.HRV, Metric.NAP) - v.keys) else old) + new.mapValues { (m, x) -> if (m == Metric.STEPS) maxOf(x, old[m] ?: 0.0) else x }
+            (if (v.size > 1) (if (Metric.SLEEP in new) old - SLEEP_SET else old) - (setOf(Metric.TRIMP, Metric.HRV, Metric.NAP) - v.keys) else old) + new.mapValues { (m, x) -> if (m == Metric.STEPS) maxOf(x, old[m] ?: 0.0) else x }
         })
         val kept = phone.mapValues { (d, m) -> m + (Metric.STEPS to (bandSteps(d) + (m[Metric.STEPS] ?: 0.0) - next.bandSteps(d)).coerceAtLeast(0.0)) }
         return next.copy(phone = if (final) phone + steps.extra else steps.extra + kept,

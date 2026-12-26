@@ -1,0 +1,64 @@
+package com.repvitals
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.repvitals.RepProtocol.int
+import com.repvitals.RepProtocol.sub
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+import java.time.LocalDate
+import java.time.ZoneId
+
+/** Asleep 10 pm to 4 am, awake, asleep again 5 to 6 am, with syncs in between: one night of 7 hours, never a nap. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class BrokenNightTest {
+    private val c = ApplicationProvider.getApplicationContext<Context>(); private val t = LocalDate.now(); private val z = ZoneId.systemDefault()
+    @Before fun clean() { File(c.filesDir, "rep_raw").deleteRecursively() }
+    private fun s(h: Double) = t.atStartOfDay(z).toEpochSecond() + (h * 3600).toLong()
+    /** Half an hour of every ten hours awake, a fifth deep, a fifth REM. */
+    private fun sleep(a: Double, b: Double, staged: Boolean = true): ByteArray { val n = ((b - a) * 3600).toLong()
+        return replyBytes(t, 15, int(2, 1) + int(3, s(a)) + int(4, s(b)) + int(5, n) + if (staged) int(10, n / 20) + int(11, n - n / 20 - n / 5 * 2) + int(12, n / 5) + int(13, n / 5) else ByteArray(0)) }
+    private fun nap(a: Double, b: Double) = replyBytes(t, 16, sub(2, sub(1, int(1, 1) + int(2, s(a)) + int(3, s(b)) + int(4, ((b - a) * 3600).toLong()))))
+    private fun breath(d: LocalDate, vararg r: Pair<Double, Double>) = replyBytes(d, 19, sub(3, ByteArray(288) { i -> if (r.any { i / 12.0 >= it.first && i / 12.0 < it.second }) 14 else 0 }))
+    private fun day(vararg m: Pair<Int, ByteArray>, on: LocalDate = t): Map<Metric, Double> { clean(); val raw = RepRaw(c); m.forEach { raw.save(if (it.first == -19) t.minusDays(1) else t, kotlin.math.abs(it.first), it.second) }; return RepProtocol.daily(raw.load(t.minusDays(1)), null).getValue(on) }
+    private fun one(v: Map<Metric, Double>, hours: Double = 7.0, bed: Double = -2.0, wake: Double = 6.0) { assertEquals(hours, v.getValue(Metric.SLEEP), .1); assertEquals(bed, v.getValue(Metric.BED), .1); assertEquals(wake, v.getValue(Metric.WAKE), .1); assertFalse("not a nap", Metric.NAP in v) }
+
+    @Test fun twoRecordsAreOneNight() {
+        for (l in listOf(listOf(sleep(-2.0, 4.0), sleep(5.0, 6.0)), listOf(sleep(5.0, 6.0), sleep(-2.0, 4.0)))) { // whichever arrives first
+            val v = day(15 to l[0], 15 to l[1]); one(v, 6.65); assertEquals("the hour up counts as awake", 1.35, v.getValue(Metric.AWAKE), .01); assertEquals(1.4, v.getValue(Metric.DEEP), .01) }
+        val n = RepProtocol.nights(RepRaw(c).load(t)).getValue(t); assertEquals(2, n.parts.size); assertNull(n.inBed)
+    }
+    @Test fun aSecondPartListedAsANapIsStillTheNight() { val v = day(15 to sleep(-2.0, 4.0), 16 to nap(5.0, 6.0)); one(v, 6.7); assertEquals(1.3, v.getValue(Metric.AWAKE), .01); assertFalse("no stages for one part, so none shown", Metric.DEEP in v) }
+    @Test fun aSecondPartSeenOnlyInBreathing() {
+        one(day(15 to sleep(-2.0, 4.0), 19 to breath(t, 0.0 to 4.0, 5.0 to 6.0)), 6.7)
+        one(day(15 to sleep(-2.0, 4.0), 19 to breath(t, 0.0 to 4.0, 4.5 to 6.0)), 7.2) // back asleep within the hour
+        one(day(15 to sleep(-2.0, 4.0), 19 to breath(t, 0.0 to 6.0)), 7.7) // read at 4 while still asleep
+        one(day(15 to sleep(-2.0, 4.0), 19 to breath(t, 0.0 to 4.3)), 5.7, wake = 4.0) // only an edge
+        one(day(-19 to breath(t.minusDays(1), 22.0 to 24.0), 19 to breath(t, 0.0 to 4.0, 5.0 to 6.0))) // no sleep record at all
+        one(day(-19 to breath(t.minusDays(1), 22.0 to 24.0), 19 to breath(t, 0.0 to 3.0, 4.75 to 6.0)), 6.25)
+        one(day(-19 to breath(t.minusDays(1), 22.0 to 24.0), 19 to breath(t, 0.0 to 4.0), 16 to nap(5.0, 6.0)))
+    }
+    @Test fun aSyncInTheMiddleNeverShortensTheNight() {
+        one(day(15 to sleep(-2.0, 4.0), 15 to sleep(-2.0, 6.0)), 7.6) // the band extends its record
+        one(day(15 to sleep(-2.0, 6.0), 15 to sleep(3.0, 6.0)), 7.6) // and later sends only the end of it
+        one(day(15 to sleep(-2.0, 6.0), 15 to sleep(-2.0, 2.0)), 7.6)
+        one(day(15 to sleep(-2.0, -.5), 15 to sleep(1.0, 6.0)), 6.175) // the first part ends before midnight
+        one(day(15 to sleep(-2.0, 0.0), 15 to sleep(1.0, 3.0), 15 to sleep(4.0, 6.0)), 5.7) // three parts
+        val half = day(15 to sleep(-2.0, -.5)); one(half, 1.425, wake = -.5) // read at half past eleven
+        val none = PhoneDays(emptyMap(), emptyMap()); val first = day(15 to sleep(-2.0, 4.0)); val broken = first + (Metric.NAP to 1.0) // what the old version stored
+        one(Saved(band = mapOf(t to broken)).with(mapOf(t to day(15 to sleep(-2.0, 4.0), 16 to nap(5.0, 6.0))), none, false).merged().getValue(t).also { assertFalse("old stages don't stay beside new hours", Metric.DEEP in it) }, 6.7)
+    }
+    @Test fun realNapsStayNaps() {
+        day(15 to sleep(-2.0, 6.0), 16 to nap(9.0, 10.0)).let { assertEquals(7.6, it.getValue(Metric.SLEEP), .01); assertEquals(1.0, it.getValue(Metric.NAP), .01); assertEquals(6.0, it.getValue(Metric.WAKE), .01) }
+        day(15 to sleep(-2.0, 4.0), 16 to nap(7.0, 7.5)).let { assertEquals("three hours up", .5, it.getValue(Metric.NAP), .01) }
+        day(15 to sleep(14.0, 15.0)).let { assertFalse("an afternoon nap is never the night", Metric.SLEEP in it); assertEquals(.95, it.getValue(Metric.NAP), .01) }
+        // The nap's record must not hide a night that only the breathing shows.
+        day(15 to sleep(14.0, 15.0), 19 to breath(t, 0.0 to 6.0)).let { assertEquals(6.0, it.getValue(Metric.SLEEP), .1); assertEquals(.95, it.getValue(Metric.NAP), .01) }
+    }
+}

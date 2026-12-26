@@ -299,14 +299,59 @@ object RepProtocol {
     }.sortedBy { it.start }.fold(mutableListOf()) { l, x -> val p = l.lastOrNull(); if (p != null && p.kind == x.kind && java.time.Duration.between(p.end, x.start).seconds in -60..60) l[l.lastIndex] = Stage(p.start, maxOf(p.end, x.end), p.kind) else l += x; l }
 
     /** What the band adds about one night: its stages, and how long falling asleep and lying in bed took, in minutes. */
-    class NightDetail(val stages: List<Stage>, val latency: Double?, val inBed: Double?) {
+    class NightDetail(val stages: List<Stage>, val latency: Double?, val inBed: Double?, val parts: List<Pair<LocalDateTime, LocalDateTime>> = emptyList()) {
         /** Times awake of a minute or more between falling asleep and finally waking. */
-        val awake: List<Stage> = stages.filter { it.kind == 0 && it.minutes >= 1 && it.start > (stages.firstOrNull { s -> s.kind != 0 }?.start ?: it.start) && it.end < (stages.lastOrNull { s -> s.kind != 0 }?.end ?: it.end) }
+        val awake: List<Stage> = run {
+            val from = stages.firstOrNull { it.kind != 0 }?.start; val to = listOfNotNull(stages.lastOrNull { it.kind != 0 }?.end, parts.takeIf { it.size > 1 }?.last()?.second).maxOrNull()
+            stages.filter { it.kind == 0 && it.minutes >= 1 && from != null && to != null && it.start > from && it.end < to }
+        }
     }
-    fun nights(all: List<Series>, zone: ZoneId = ZoneId.systemDefault()): Map<LocalDate, NightDetail> =
-        all.filter { it.metric == M_SLEEP }.mapNotNull { s -> decodeSleep(s, s.zone ?: zone)?.let { s to it } }.groupBy { it.second.end.toLocalDate() }.mapValues { (_, l) ->
-            val (s, n) = l.maxBy { it.second.values.getValue(Metric.SLEEP) }; val span = java.time.Duration.between(n.start, n.end).toMinutes()
-            NightDetail(decodeStages(s, s.zone ?: zone), s.body.num(7)?.div(60.0)?.takeIf { it in 0.5..240.0 }, s.body.num(6)?.div(60.0)?.takeIf { it >= span * .9 && it <= span + 300 }) }
+    fun nights(all: List<Series>, zone: ZoneId = ZoneId.systemDefault()): Map<LocalDate, NightDetail> = sleeps(all, zone).first.mapValues { (_, l) ->
+        val first = l.first(); val span = java.time.Duration.between(first.start, first.end).toMinutes()
+        val stages = l.flatMapIndexed { i, p -> listOfNotNull(l.getOrNull(i - 1)?.let { Stage(it.end, p.start, 0) }?.takeIf { it.minutes > 0 }) + p.record?.let { decodeStages(it, it.zone ?: zone) }.orEmpty() }
+        NightDetail(if (l.any { p -> p.record != null && stages.any { it.kind != 0 && it.start >= p.start && it.start < p.end } }) stages else emptyList(),
+            first.record?.body?.num(7)?.div(60.0)?.takeIf { it in 0.5..240.0 }, if (l.size > 1) null else first.record?.body?.num(6)?.div(60.0)?.takeIf { it >= span * .9 && it <= span + 300 }, l.map { it.start to it.end }) }
+
+    /** One stretch of sleep. [record] is null when it comes from the nap list or from breathing. */
+    class Part(val start: LocalDateTime, val end: LocalDateTime, val values: Map<Metric, Double>, val record: Series?) { val hours get() = values.getValue(Metric.SLEEP) }
+
+    /** Waking up and falling asleep again is one night: up to 2 hours apart between 8 pm and 8 am, or 45 minutes at any time. */
+    fun joins(end: LocalDateTime, start: LocalDateTime): Boolean {
+        fun dark(t: LocalDateTime) = t.hour >= 20 || t.hour < 8
+        return java.time.Duration.between(end, start).toMinutes() in 0..(if (dark(end) && dark(start)) 120 else 45)
+    }
+    /** A short sleep that starts between 9 am and 9 pm is a nap, even if the night itself is missing. */
+    fun onlyNap(start: LocalDateTime, hours: Double) = hours < 3 && start.hour in 9..20
+    /** The day a night belongs to: the one you wake up on, also when you have only slept until just before midnight so far. */
+    fun nightDay(start: LocalDateTime, end: LocalDateTime): LocalDate = end.toLocalDate().plusDays(if (start.hour >= 20 && start.toLocalDate() == end.toLocalDate()) 1 else 0)
+
+    /** Each night with all its parts, and the naps. */
+    fun sleeps(all: List<Series>, zone: ZoneId): Pair<Map<LocalDate, List<Part>>, List<Nap>> {
+        val parts = mutableListOf<Part>()
+        fun add(p: Part) { if (parts.none { it.start < p.end && p.start < it.end }) parts += p }
+        // The same sleep can be held twice, once from a sync in the middle of it. The longest one counts.
+        all.filter { it.metric == M_SLEEP }.mapNotNull { s -> decodeSleep(s, s.zone ?: zone)?.let { Part(it.start, it.end, it.values, s) } }.sortedByDescending { it.hours }.forEach(::add)
+        all.filter { it.metric == M_NAP }.flatMap { decodeNaps(it, it.zone ?: zone) }.sortedByDescending { it.hours }.forEach { add(Part(it.start, it.end, mapOf(Metric.SLEEP to it.hours), null)) }
+        val chains = parts.sortedBy { it.start }.fold(mutableListOf<MutableList<Part>>()) { l, p -> if (l.isNotEmpty() && joins(l.last().last().end, p.start)) l.last() += p else l += mutableListOf(p); l }
+        val nights = mutableMapOf<LocalDate, MutableList<Part>>()
+        chains.filter { c -> c.any { it.record != null } && !onlyNap(c.first().start, c.sumOf { it.hours }) }.groupBy { nightDay(it.first().start, it.last().end) }
+            .forEach { (d, l) -> nights[d] = l.maxBy { c -> c.sumOf { it.hours } } }
+        val used = nights.values.flatten().toSet()
+        // Read in the middle of the night, or cleared by NoiseFit, the record can lack a part that the breathing still shows.
+        val breath = runs(all.filter { it.metric == M_BREATH }.flatMap { slots(it) }.filter { it.second in 5..40 }.map { it.first }.sorted(), 5)
+        nights.values.forEach { n ->
+            val free = breath.flatMap { r -> parts.fold(listOf(r)) { l, p -> l.flatMap { (a, b) -> if (b <= p.start || a >= p.end) listOf(a to b) else listOf(a to p.start, p.end to b).filter { it.first < it.second } } } }
+                // Breathing that simply runs on after the record needs an hour to count; the edges never match exactly.
+                .filter { (a, b) -> java.time.Duration.between(a, b).toMinutes() >= if (parts.any { it.end == a || it.start == b }) 60 else 20 }
+            fun part(r: Pair<LocalDateTime, LocalDateTime>) = Part(r.first, r.second, mapOf(Metric.SLEEP to java.time.Duration.between(r.first, r.second).toMinutes() / 60.0), null)
+            while (true) { val r = free.firstOrNull { it.first >= n.last().end && joins(n.last().end, it.first) } ?: break; n.add(part(r)) }
+            while (true) { val r = free.lastOrNull { it.second <= n.first().start && joins(it.second, n.first().start) } ?: break; n.add(0, part(r)) }
+        }
+        return nights to parts.filter { it !in used }.map { Nap(it.start, it.end, it.hours, true) }
+    }
+    /** Stretches of five-minute readings with no more than [gap] minutes missing. */
+    private fun runs(t: List<LocalDateTime>, gap: Long): List<Pair<LocalDateTime, LocalDateTime>> = t.fold(mutableListOf()) { l, x ->
+        val p = l.lastOrNull(); if (p != null && x <= p.second.plusMinutes(gap)) l[l.lastIndex] = p.first to maxOf(p.second, x.plusMinutes(5)) else l += x to x.plusMinutes(5); l }
 
     /** Walks and runs the band noticed by itself. */
     data class Sport(val start: LocalDateTime, val minutes: Int, val run: Boolean, val walk: Boolean, val steps: Int, val kcal: Int)
@@ -361,18 +406,15 @@ object RepProtocol {
         val temp = of(M_TEMP).flatMap { slots(it, 2) }.map { it.first to it.second / 100.0 }.filter { it.second in 25.0..42.0 }
 
         val nights = mutableMapOf<LocalDate, Pair<LocalDateTime, LocalDateTime>>()
-        val naps = mutableListOf<Nap>()
-        // The longest sleep of a day is the night; anything apart from it is a nap.
-        of(M_SLEEP).mapNotNull { decodeSleep(it, it.zone ?: zone) }.groupBy { it.end.toLocalDate() }.forEach { (d, l) ->
-            val n = l.maxBy { it.values.getValue(Metric.SLEEP) }
-            l.filter { it.start >= n.end || it.end <= n.start }.forEach { naps += Nap(it.start, it.end, it.values.getValue(Metric.SLEEP), true) }
-            nights[d] = n.start to n.end
-            put(d, Metric.BED, java.time.Duration.between(d.atStartOfDay(), n.start).seconds / 3600.0)
-            put(d, Metric.WAKE, java.time.Duration.between(d.atStartOfDay(), n.end).seconds / 3600.0)
-            n.values.forEach { (m, v) -> put(d, m, v) }
+        fun hour(d: LocalDate, t: LocalDateTime) = java.time.Duration.between(d.atStartOfDay(), t).seconds / 3600.0
+        val (whole, apart) = sleeps(all, zone); val naps = apart.toMutableList()
+        whole.forEach { (d, l) ->
+            nights[d] = l.first().start to l.last().end
+            put(d, Metric.BED, hour(d, l.first().start)); put(d, Metric.WAKE, hour(d, l.last().end)); put(d, Metric.SLEEP, l.sumOf { it.hours })
+            // Time up between two parts is time awake. Stages only count when every part has them.
+            if (l.any { Metric.AWAKE in it.values }) put(d, Metric.AWAKE, l.sumOf { it.values[Metric.AWAKE] ?: 0.0 } + l.zipWithNext { a, b -> hour(d, b.start) - hour(d, a.end) }.sum())
+            for (m in listOf(Metric.DEEP, Metric.REM)) if (l.all { m in it.values }) put(d, m, l.sumOf { it.values.getValue(m) })
         }
-        // The nap list and the sleep records may describe the same nap once each.
-        of(M_NAP).flatMap { decodeNaps(it, it.zone ?: zone) }.sortedByDescending { it.hours }.forEach { n -> if (naps.none { it.meets(n) } && nights.values.none { n.start < it.second && it.first < n.end }) naps += n }
         // Breathing is recorded only while asleep, so it marks the night if NoiseFit already took the sleep record.
         // The sleep time it gives is an estimate: it is stored without stages, which is how the app labels it.
         all.filter { it.metric != M_SLEEP && it.metric != M_NAP }.map { it.date }.distinct().filter { it !in nights }.forEach { d ->
@@ -386,9 +428,15 @@ object RepProtocol {
                 val slot = s.zipWithNext { a, b -> java.time.Duration.between(a.first, b.first).seconds }.min()
                 val asleep = s.size * slot / 3600.0; val from = s.first().first; val to = s.last().first
                 put(d, Metric.SLEEP, asleep)
-                // A stray reading in the evening isn't a bedtime, so the times only count when they fit the amount.
-                if (asleep >= .85 * java.time.Duration.between(from, to).seconds / 3600.0) {
-                    put(d, Metric.BED, java.time.Duration.between(d.atStartOfDay(), from).seconds / 3600.0); put(d, Metric.WAKE, java.time.Duration.between(d.atStartOfDay(), to).seconds / 3600.0)
+                // A stray reading in the evening isn't a bedtime, so the times only count when they fit the amount, or when the longer stretches make one night.
+                val solid = runs(s.map { it.first }, 15).filter { java.time.Duration.between(it.first, it.second).toMinutes() >= 20 }
+                val one = solid.isNotEmpty() && solid.zipWithNext().all { (a, b) -> joins(a.second, b.first) }
+                if (one || asleep >= .85 * java.time.Duration.between(from, to).seconds / 3600.0) {
+                    var bed = if (one) solid.first().first else from; var wake = if (one) solid.last().second else to; var more = 0.0
+                    // The band may have listed the last part of the night as a nap.
+                    for (n in naps.sortedBy { it.start }) if (n.start >= wake && joins(wake, n.start)) { wake = n.end; more += n.hours; naps -= n }
+                    for (n in naps.sortedByDescending { it.start }) if (n.end <= bed && joins(n.end, bed)) { bed = n.start; more += n.hours; naps -= n }
+                    nights[d] = bed to wake; put(d, Metric.SLEEP, asleep + more); put(d, Metric.BED, hour(d, bed)); put(d, Metric.WAKE, hour(d, wake))
                 }
             }
         }

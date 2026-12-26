@@ -57,9 +57,10 @@ class RepRaw(context: Context) {
                 }
                 else -> {
                     if (RepProtocol.richness(new) < RepProtocol.richness(old)) return Saved.KEPT_OLD
-                    // If the band swapped the night for a nap (or the other way round), keep both.
+                    // If the band swapped the night for a nap or for another part of the night, keep both.
                     if (metric == RepProtocol.M_SLEEP) { val a = RepProtocol.decodeSleep(old, z); val b = RepProtocol.decodeSleep(new, z)
-                        if (a != null && b != null && (a.end <= b.start || b.end <= a.start)) { aside(a.start); how = Saved.MERGED } }
+                        // A sync in the middle of the night can also bring a part that overlaps: only a record that covers the old one may replace it.
+                        if (a != null && b != null && (b.start > a.start || b.end < a.end)) { file.copyTo(File(dir, "${d}_${metric}_${(a.start.toString() + a.end).filter(Char::isDigit)}.bin"), overwrite = true); how = Saved.MERGED } }
                 }
             }
         } catch (e: Exception) { return Saved.KEPT_OLD } // can't compare the two: the copy we have stays
