@@ -31,7 +31,10 @@ android {
     // The AI engine's code is large, so it is packed: smaller downloads, unpacked once at install.
     packaging { jniLibs { useLegacyPackaging = true } }
     buildFeatures { compose = true }
-    testOptions { unitTests { isIncludeAndroidResources = true; all { it.maxParallelForks = 3; it.setForkEvery(1) } } }
+    testOptions { unitTests { isIncludeAndroidResources = true; all { t -> t.maxParallelForks = 3; t.setForkEvery(1)
+        t.testLogging { events("failed"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
+        // GitHub runs the tests in three groups side by side: SHARD=0, 1 or 2. Each class is in exactly one. Without it, all of them run.
+        providers.environmentVariable("SHARD").orNull?.toInt()?.let { n -> t.inputs.property("shard", n); t.include { f -> f.isDirectory || Math.floorMod(f.name.removeSuffix(".class").substringBefore('$').hashCode(), 3) == n } } } } }
 }
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2026.12.00"))
