@@ -16,6 +16,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -128,8 +132,18 @@ fun Section(title: String? = null, tag: String? = null, content: @Composable Col
 
 /** A pane of clear glass over the ribbons. What lies in it is flat. */
 @Composable
-fun Panel(title: String? = null, tag: String? = null, content: @Composable ColumnScope.() -> Unit) =
-    Column(Modifier.fillMaxWidth().glass(28.dp).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) { Head(title, tag); content() }
+fun Panel(title: String? = null, tag: String? = null, content: @Composable ColumnScope.() -> Unit) {
+    // The page is built in one go, so a card waits until it is scrolled to before it and its chart move.
+    var seen by rememberSaveable { mutableStateOf(false) }; val rise = remember { androidx.compose.animation.core.Animatable(if (seen) 1f else 0f) }
+    val tall = androidx.compose.ui.platform.LocalView.current
+    LaunchedEffect(seen) { if (seen) rise.animateTo(1f, tween(420, easing = LinearOutSlowInEasing)) }
+    val watch = if (seen) Modifier else Modifier.onGloballyPositioned { if (it.positionInWindow().y < tall.rootView.height * .94f) seen = true }
+    Column(watch.graphicsLayer { translationY = (1 - rise.value) * 28.dp.toPx(); alpha = .35f + .65f * rise.value }.fillMaxWidth().glass(28.dp).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Head(title, tag); CompositionLocalProvider(LocalSeen provides seen) { content() }
+    }
+}
+/** Whether the card a chart lies in has been on screen. */
+val LocalSeen = compositionLocalOf { true }
 
 @Composable
 private fun Head(title: String?, tag: String?) {

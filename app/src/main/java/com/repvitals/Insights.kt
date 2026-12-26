@@ -40,6 +40,21 @@ object Insights {
         return Debt(debt, v.size, need + minOf(1.0, debt / 4))
     }
 
+    /** Tonight's sleep: your [base] need, plus a little for lost sleep and a hard day, less today's nap. Hours; [bed] and [wake] are hours after midnight. */
+    data class Tonight(val base: Double, val debt: Double, val effort: Double, val nap: Double, val bed: Double?, val wake: Double?, val behind: Debt?) { val need get() = base + debt + effort - nap }
+    /** How much a hard day or a nap should change a night isn't settled, so both stay small: up to 30 minutes more, up to an hour less, never under 7 hours. */
+    fun tonight(days: Days, need: Double, date: LocalDate): Tonight {
+        fun five(h: Double) = Math.round(h * 12) / 12.0
+        val day = days[date].orEmpty(); val napped = (day[Metric.NAP] ?: 0.0) + (days[date.plusDays(1)]?.get(Metric.NAP) ?: 0.0)
+        // Today's nap comes off below, so it must not shrink the debt as well.
+        val behind = sleepDebt(days + (date to (day - Metric.NAP)), need, date); val debt = five((behind?.target ?: need) - need)
+        val past = values(days, Metric.TRIMP, date.minusDays(28), date.minusDays(1)); val load = day[Metric.TRIMP] ?: 0.0
+        val hard = if (past.size < 10 || load < 60) 0.0 else five(.5 * (load / maxOf(median(past), 30.0) - 1).coerceIn(0.0, 1.0))
+        val nap = five(minOf(napped, 1.0, (need + debt + hard - minOf(need, 7.0)).coerceAtLeast(0.0)))
+        val wake = values(days, Metric.WAKE, date.minusDays(13), date).takeIf { it.size >= 5 }?.let(::median)
+        return Tonight(need, debt, hard, nap, bedtime(days, need + debt + hard - nap, date)?.let(::five), wake, behind)
+    }
+
     /** Hours after midnight (negative: before) to be asleep, for your usual wake time. */
     fun bedtime(days: Days, target: Double, date: LocalDate): Double? {
         val r = days.filterKeys { it in date.minusDays(13)..date }.values

@@ -233,6 +233,8 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
         if (!stuck) LiveTrace(vm.trace, 72)
     } }
 
+    if (date == today && days.isNotEmpty()) { TonightCard(days, p, date); NoteCard(vm) }
+
     val bins = vm.pulse[date]; val eve = vm.pulse[date.minusDays(1)]
     if (bins != null || eve != null) Panel {
         val now = java.time.LocalTime.now()
@@ -244,7 +246,6 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
     val corners = remember(days, date, p) { shape(days, p, date) }
     if (corners.size >= 3) Panel("Your day's shape") { Radar(corners, Tone.RECOVERY); Note(if (corners.all { it.third != null }) "Filled: this day. Dashed: your average over the 7 days before." else "Each corner is a score out of 100.", Muted) }
 
-    if (date == today) NoteCard(vm)
     WaterCard(vm, date)
 
     Panel {
@@ -292,17 +293,41 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
         } } }
     }
 
-    if (date == today) {
-        val debt = Insights.sleepDebt(days, p.sleepNeedH, date)
-        val bed = Insights.bedtime(days, debt?.target ?: p.sleepNeedH, date)
-        if (bed != null || target != null) Section("Today's plan") {
-            target?.let { Line("Effort target", "${it.low} to ${it.high}", if (it.minutes > 0) "About ${it.minutes} min near ${it.bpm} bpm" else "You've reached it") }
-            bed?.let { Line("Be asleep by", if (Insights.tooLate(it)) "As soon as you can" else clock(it), "For your usual wake time" + if (debt != null && debt.hours > .5) ", with a little catch-up" else "") }
-        }
-    }
-
     if ((0L..6L).any { scores[date.minusDays(it)] != null }) Panel("Recovery this week") { WeekFaders((6L downTo 0L).map { date.minusDays(it) }.map { it to scores[it]?.value }, date, Tone.RECOVERY) { vm.date = it } }
     QuietButton("Add or edit readings") { editing = true }
+}
+
+/** When to sleep tonight and how long, with the sum behind it. */
+@Composable
+private fun TonightCard(days: Days, p: Profile, date: LocalDate) {
+    val t = remember(days, p, date) { Insights.tonight(days, p.sleepNeedH, date) }
+    // Another wake-up time, picked by dragging, moves the bedtime with it.
+    var picked by rememberSaveable(date) { mutableStateOf<Double?>(null) }
+    val wake = picked ?: t.wake; val bed = if (t.bed != null && t.wake != null && wake != null) Math.round((t.bed + wake - t.wake) * 12) / 12.0 else t.bed; val late = bed?.let { Insights.tooLate(it) } == true
+    Panel("Tonight") {
+        // The layout never depends on the time shown, so the bar stays under the finger while it slides.
+        val parts: @Composable (Modifier) -> Unit = { m ->
+            if (bed != null) Column(m) { Text("Be asleep by", style = body(15, Muted, 500)); Text(if (late) "Now" else clock(bed), style = display(34), maxLines = 1) }
+            Column(m) { Text("Sleep you need", style = body(15, Muted, 500)); Text(hm(t.need), style = display(34), maxLines = 1) }
+        }
+        if (LocalDensity.current.fontScale > 1.15f) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { parts(Modifier) } else Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(16.dp)) { parts(Modifier.weight(1f)) }
+        if (bed != null && wake != null) {
+            SleepWindow(days, date, bed, wake) { picked = it }
+            Note(if (late) "Your bedtime has passed, so sleep as soon as you can." else "Start winding down around ${clock(Math.round((bed - .75) * 12) / 12.0)}, to wake at ${if (picked == null) "your usual " else ""}${clock(wake)}.")
+            if (picked != null) Link("Back to my usual wake time") { picked = null } else Note("Slide the bar to try another wake-up time.", Muted)
+        } else Note("A bedtime appears after 5 nights with a wake-up time.")
+        var why by rememberSaveable { mutableStateOf(false) }
+        Column {
+            Link(if (why) "Hide the sum" else "Why ${hm(t.need)}?") { why = !why }
+            Unfold(why) {
+                Line("Your usual need", hm(t.base), "Set in your profile")
+                Line("Catching up", if (t.debt > 0) "+" + hm(t.debt) else "Nothing", t.behind?.let { if (it.hours < .25) "You aren't behind" else "${hm(it.hours)} behind over ${it.nights} nights" } ?: "Needs 5 nights in the last 7")
+                Line("Today's effort", if (t.effort > 0) "+" + hm(t.effort) else "Nothing", if (t.effort > 0) "Harder than your usual day" else "Adds up to 30 min after a hard day")
+                Line("Today's nap", if (t.nap > 0) "\u2212" + hm(t.nap) else "Nothing", "Takes off up to an hour")
+                Note("A simple estimate. It never goes under 7 hours, unless your own need is lower.", Muted)
+            }
+        }
+    }
 }
 
 /** A reading you can tap. Its row stays still and its last 30 days open underneath. Escape closes it and returns to the row. */
@@ -520,13 +545,11 @@ private fun SleepScreen(vm: MainViewModel, p: Profile) {
             n.inBed?.let { Line("Time in bed", hm(it / 60), "${(100 * slept / (it / 60)).coerceAtMost(100.0).f(0)}% of it asleep") }
         }
     }
-    val debt = Insights.sleepDebt(days, p.sleepNeedH, today); val bed = Insights.bedtime(days, debt?.target ?: p.sleepNeedH, today)
+    if (today == now) TonightCard(days, p, today)
+    val debt = Insights.sleepDebt(days, p.sleepNeedH, today)
     Section("Sleep bank") {
         if (debt == null) Note("Needs 5 nights in the last 7.")
-        else {
-            Line("Behind over ${debt.nights} nights", if (debt.hours < .25) "Nothing" else hm(debt.hours)); if (date == now) Line("Aim for tonight", hm(debt.target))
-        }
-        if (date == now) bed?.let { Line("Be asleep by", if (Insights.tooLate(it)) "As soon as you can" else clock(it), "For your usual wake time") }
+        else Line("Behind over ${debt.nights} nights", if (debt.hours < .25) "Nothing" else hm(debt.hours))
     }
     Panel("Your schedule") {
         if (days.any { it.key > today.minusDays(14) && Metric.BED in it.value }) SleepSchedule(days, today) else Note("Sleep times appear after the next night with the band.")

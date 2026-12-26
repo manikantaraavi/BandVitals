@@ -68,4 +68,17 @@ class FairScoresTest {
     @Test fun theMorningNoteCountsNaps() {
         val l = Coach.facts(past(*usual) + (t to usual.toMap() + night(6.0) + (Metric.NAP to 2.0)), man, t, Coach.Slot.MORNING); assertTrue(l[0].startsWith("You slept 6 h 00 and napped 2 h 00")); assertTrue(l.none { "less than your need" in it })
     }
+
+    @Test fun tonightAddsUp() {
+        val d = java.time.LocalDate.of(2026, 12, 20)
+        fun week(sleep: Double, today: Map<Metric, Double> = emptyMap()): Days = (0L..20L).associate { i -> d.minusDays(i) to (mapOf(Metric.SLEEP to sleep, Metric.WAKE to 6.5, Metric.BED to -1.5, Metric.TRIMP to if (i == 0L) 0.0 else 50.0) + if (i == 0L) today else emptyMap()) }
+        val calm = Insights.tonight(week(8.0), 8.0, d); assertEquals(8.0, calm.need, .001); assertEquals(6.5, calm.wake!!, .001); assertTrue(calm.bed!! < -1.5)
+        val short = Insights.tonight(week(7.5), 8.0, d); assertEquals("3.5 h behind", .875, short.debt, .05)
+        val hard = Insights.tonight(week(8.0, mapOf(Metric.TRIMP to 100.0)), 8.0, d); assertEquals(.5, hard.effort, .001); assertEquals(.5, Insights.tonight(week(8.0, mapOf(Metric.TRIMP to 400.0)), 8.0, d).effort, .001)
+        assertEquals("a quiet day never adds", 0.0, Insights.tonight(week(8.0, mapOf(Metric.TRIMP to 55.0)), 8.0, d).effort, .001)
+        // The nap comes off once: the debt stays what the nights made it.
+        val nap = Insights.tonight(week(7.5, mapOf(Metric.NAP to .5)), 8.0, d); assertEquals(short.debt, nap.debt, .001); assertEquals(short.need - .5, nap.need, .001); assertTrue(nap.bed!! > short.bed!!)
+        assertEquals("at most an hour", 7.0, Insights.tonight(week(8.0, mapOf(Metric.NAP to 2.5)), 8.0, d).need, .001); assertEquals("never under 7", 7.0, Insights.tonight(week(7.5, mapOf(Metric.NAP to 2.5)), 7.5, d).need, .001)
+        assertNull(Insights.tonight(emptyMap(), 8.0, d).bed); assertEquals(8.0, Insights.tonight(emptyMap(), 8.0, d).need, .001)
+    }
 }

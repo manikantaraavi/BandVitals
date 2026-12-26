@@ -32,7 +32,7 @@ object Coach {
         val recovery = Scoring.recovery(days, date, p.sleepNeedH)
         val target = Insights.effortTarget(days, p, date, recovery?.value)
         val debt = Insights.sleepDebt(days, p.sleepNeedH, date)
-        val bed = Insights.bedtime(days, debt?.target ?: p.sleepNeedH, date)
+        val bed = Insights.tonight(days, p.sleepNeedH, date).bed
         if (slot == Slot.MORNING) {
             val night = day[Metric.SLEEP] ?: return emptyList(); val nap = day[Metric.NAP] ?: 0.0; val sleep = night + nap
             val score = Scoring.sleep(days, date, p.sleepNeedH)

@@ -120,6 +120,17 @@ abstract class TabsTest(private val mode: String, private val prefix: String) : 
             Store(ApplicationProvider.getApplicationContext()).load().let { x -> assertEquals(125 / 60.0, x.manual[t]!![Metric.NAP]!!, 1e-9)
                 assertEquals(125 / 60.0, x.with(mapOf(t to mapOf(Metric.NAP to .67, Metric.RHR to 55.0)), PhoneDays(emptyMap(), emptyMap()), false).merged().getValue(t).getValue(Metric.NAP), 1e-9) }
             s.shot("${prefix}nap")
+            // Sliding the bar picks another wake-up time, and the bedtime follows by the same amount.
+            fun plan() = rule.onNodeWithContentDescription("Planned sleep", substring = true).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.ContentDescription].single()
+            rule.onNodeWithContentDescription("Planned sleep", substring = true).performScrollTo(); rule.onNodeWithText("Your schedule").performScrollTo(); rule.waitForIdle(); val first = plan()
+            fun top() = rule.onNodeWithContentDescription("Planned sleep", substring = true).fetchSemanticsNode().positionInRoot.y
+            val at = top()
+            rule.onNodeWithContentDescription("Planned sleep", substring = true).performTouchInput { down(center); repeat(8) { moveBy(androidx.compose.ui.geometry.Offset(12f, 0f)) }; up() }
+            rule.waitForIdle(); val later = plan(); org.junit.Assert.assertNotEquals(first, later); assertEquals("the bar stays under the finger", at, top(), .5f)
+            fun mins(x: String) = x.removePrefix("Planned sleep, ").split(" to ").map { c -> java.time.LocalTime.parse(c.uppercase(), java.time.format.DateTimeFormatter.ofPattern("h:mm a", java.util.Locale.US)).toSecondOfDay() / 60 }
+            assertEquals(Math.floorMod(mins(first)[1] - mins(first)[0], 1440).toDouble(), Math.floorMod(mins(later)[1] - mins(later)[0], 1440).toDouble(), 5.0); assertTrue(Math.floorMod(mins(later)[1] - mins(first)[1], 1440) in 5..240)
+            s.shot("${prefix}slide")
+            rule.onNodeWithText("Back to my usual wake time").performScrollTo().performClick(); rule.waitForIdle(); assertEquals(first, plan())
             // One step back on Today, and every tab shows that same day.
             rule.onAllNodesWithText("Today").onLast().performClick()
             rule.onNodeWithContentDescription("Day before").performScrollTo().performClick()

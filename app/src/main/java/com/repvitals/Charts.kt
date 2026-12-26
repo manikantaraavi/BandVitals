@@ -53,7 +53,8 @@ import kotlin.math.abs
 @Composable
 private fun reveal(key: Any?): State<Float> {
     val a = remember(key) { Animatable(0f) }
-    LaunchedEffect(key) { a.animateTo(1f, tween(600, easing = CubicBezierEasing(0f, .7f, .5f, 1f))) }
+    val seen = LocalSeen.current
+    LaunchedEffect(key, seen) { if (seen) a.animateTo(1f, tween(600, easing = CubicBezierEasing(0f, .7f, .5f, 1f))) }
     return a.asState()
 }
 
@@ -449,24 +450,53 @@ fun StepsChart(days: Days, phone: (LocalDate) -> Double, to: LocalDate, goal: Do
 /** Each night from falling asleep to waking, on a 6 pm to noon axis. */
 @Composable
 fun SleepSchedule(days: Days, to: LocalDate) {
-    val dates = (13L downTo 0L).map { to.minusDays(it) }; val grow by reveal(Unit)
+    val dates = (13L downTo 0L).map { to.minusDays(it) }; val grow by reveal(Unit); val feel = LocalHapticFeedback.current
+    var pick by remember(to) { mutableIntStateOf(13) }; fun go(i: Int) { val n = i.coerceIn(0, 13); if (n != pick) { pick = n; feel.performHapticFeedback(HapticFeedbackType.TextHandleMove) } }
+    val lit by animateFloatAsState(pick.toFloat(), tween(200)); val got = days[dates[pick]].orEmpty()
+    Column { Text(if (Metric.BED in got && Metric.WAKE in got) "${clock(got.getValue(Metric.BED))} to ${clock(got.getValue(Metric.WAKE))}" else "No sleep times", style = display(26, weight = 500)); Text(day(dates[pick]), style = body(15, Muted)) }
     Row(Modifier.height(200.dp)) {
         Column(Modifier.fillMaxHeight().padding(end = 10.dp), Arrangement.SpaceBetween) { listOf("6 pm", "12 am", "6 am", "12 pm").forEach { Text(it, style = body(13, Muted)) } }
         Canvas(Modifier.weight(1f).fillMaxHeight().padding(vertical = 9.dp).semantics { contentDescription = "Sleep times for 14 nights. " + dates.joinToString { d ->
-            val n = days[d].orEmpty(); if (Metric.BED in n && Metric.WAKE in n) "${d.format(DAY)}: ${clock(n.getValue(Metric.BED))} to ${clock(n.getValue(Metric.WAKE))}" else "${d.format(DAY)}: no times" } }) {
+            val n = days[d].orEmpty(); if (Metric.BED in n && Metric.WAKE in n) "${d.format(DAY)}: ${clock(n.getValue(Metric.BED))} to ${clock(n.getValue(Metric.WAKE))}" else "${d.format(DAY)}: no times" } }
+            .pointerInput(to) { detectTapGestures { go((it.x / size.width * 14).toInt()) } }
+            .pointerInput(to) { detectHorizontalDragGestures { c, _ -> go((c.position.x / size.width * 14).toInt()) } }
+            .stepper(day(dates[pick])) { go(pick + it) }) {
             dots()
             val slot = size.width / 14; val w = slot * .5f
             fun y(h: Double) = ((h + 6) / 18).toFloat().coerceIn(0f, 1f) * size.height
             dates.forEachIndexed { i, d ->
                 val b = days[d]?.get(Metric.BED); val k = days[d]?.get(Metric.WAKE); val x = slot * i + (slot - w) / 2
                 if (b == null || k == null) { drawLine(Rule, Offset(x, y(3.0)), Offset(x + w, y(3.0)), 2.dp.toPx()); return@forEachIndexed }
-                val bar = round(x, y(b), w, ((y(k) - y(b)) * grow).coerceAtLeast(w), w / 2); val last = i == 13
+                val bar = round(x, y(b), w, ((y(k) - y(b)) * grow).coerceAtLeast(w), w / 2); val last = abs(i - lit) < .5f
                 if (last) glow(bar, Tone.NIGHT.c.copy(.5f), 1.dp.toPx())
                 drawPath(bar, Brush.verticalGradient(listOf(Tone.NIGHT.c.copy(if (last) 1f else .6f), Tone.NIGHT.deep.copy(if (last) 1f else .6f)), y(b), y(k)))
             }
         }
     }
     Ends(dates.first().format(DAY), day(to))
+}
+
+/** Tonight's planned sleep between 6 pm and noon. The thin marks are when you fell asleep and woke on the last 14 days. */
+@Composable
+fun SleepWindow(days: Days, date: LocalDate, bed: Double, wake: Double, move: (Double) -> Unit) {
+    if (bed < -6 || wake > 12 || wake <= bed) return
+    val feel = LocalHapticFeedback.current; val at by rememberUpdatedState(wake); val send by rememberUpdatedState(move); val long by rememberUpdatedState(wake - bed)
+    fun go(v: Double) { val to = (Math.round(v * 12) / 12.0).coerceIn(maxOf(3.0, long - 6), 12.0); if (abs(to - at) > .01) { feel.performHapticFeedback(HapticFeedbackType.TextHandleMove); send(to) } }
+    val grow by reveal(Unit); val near = (0L..13L).mapNotNull { days[date.minusDays(it)] }; val past = near.mapNotNull { it[Metric.BED] } + near.mapNotNull { it[Metric.WAKE] }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Canvas(Modifier.fillMaxWidth().height(58.dp).semantics { contentDescription = "Planned sleep, ${clock(bed)} to ${clock(wake)}" }
+            .pointerInput(Unit) { var from = 0.0; var run = 0f; detectHorizontalDragGestures(onDragStart = { from = at; run = 0f }) { c, d -> c.consume(); run += d; go(from + run / size.width * 18) } }
+            .stepper("Wake at ${clock(wake)}") { go(at + it * .25) }) {
+            val inset = 8.dp.toPx(); val y = 40.dp.toPx(); val h = 16.dp.toPx()
+            fun x(v: Double) = inset + ((v + 6) / 18).toFloat().coerceIn(0f, 1f) * (size.width - 2 * inset)
+            past.filter { it in -6.0..12.0 }.forEach { drawLine(Muted.copy(.6f), Offset(x(it), y - h), Offset(x(it), y - h - 10.dp.toPx()), 1.5.dp.toPx(), StrokeCap.Round) }
+            drawRoundRect(Sunk, Offset(0f, y - h / 2), Size(size.width, h), CornerRadius(h / 2)); drawRoundRect(Rule, Offset(0f, y - h / 2), Size(size.width, h), CornerRadius(h / 2), Stroke(1.dp.toPx()))
+            val w = (x(wake) - x(bed)) * grow
+            drawRoundRect(Brush.horizontalGradient(listOf(Tone.NIGHT.deep, Tone.NIGHT.c), x(bed), x(wake)), Offset(x(bed), y - h / 2), Size(w, h), CornerRadius(h / 2))
+            cap(x(bed) + w, y, Tone.NIGHT.c)
+        }
+        Ends("6 pm", "3 am", "12 pm")
+    }
 }
 
 /** Last night's stages as one bar. Awake is hatched, so it never depends on colour alone. */
