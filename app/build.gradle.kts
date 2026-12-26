@@ -12,7 +12,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = build
-        versionName = "1.1.$build"
+        versionName = "2.0.${(build - 23).coerceAtLeast(0)}" // commit 23 is 2.0.0; release.sh and build.yml count the same way
     }
     buildTypes {
         release {
