@@ -44,15 +44,26 @@ class UpdaterTest {
         work { Updater.download(c, r) { true } }; assertTrue(Updater.state.toString(), Updater.state is Updater.State.Install); assertArrayEquals(apk, kept().readBytes())
         // Android ended the app while installs were being allowed: the download is still there, unless it changed or is no longer newer.
         Updater.state = Updater.State.Idle; work { Updater.resume(c, mine = "1.1.21") { true } }; assertEquals(r, (Updater.state as Updater.State.Install).r)
-        Updater.state = Updater.State.Idle; kept().writeBytes(apk.copyOf().also { it[5] = 99 }); work { Updater.resume(c, mine = "1.1.21") { true } }; assertEquals(Updater.State.Idle, Updater.state); assertFalse(kept().exists())
+        Updater.state = Updater.State.Idle; kept().writeBytes(apk.copyOf().also { it[5] = 99 }); work { Updater.resume(c, mine = "1.1.21") { true } }; assertEquals("the bad file goes, the update is still offered", Updater.State.Ready(r), Updater.state); assertFalse(kept().exists())
         work { Updater.download(c, r) { true } }; Updater.state = Updater.State.Idle; work { Updater.resume(c, mine = r.version) { true } }; assertEquals("already installed", Updater.State.Idle, Updater.state); assertFalse(kept().exists())
         work { Updater.download(c, r) }; assertTrue("not an app of ours", Updater.state is Updater.State.Failed); assertFalse(kept().exists())
         for (bad in listOf(apk.copyOf(apk.size - 1), apk + 1, apk.copyOf().also { it[5] = 99 })) { Updater.open = { bad.inputStream() }; work { Updater.download(c, r) { true } }; assertTrue(Updater.state is Updater.State.Failed); assertFalse(kept().exists()) }
         Updater.open = { throw java.net.UnknownHostException() }; work { Updater.check(c) }; assertTrue((Updater.state as Updater.State.Failed).why.startsWith("No connection"))
         Updater.clear(c); work { Updater.check(c, quiet = true) }; assertEquals("the daily check keeps quiet", Updater.State.Idle, Updater.state)
     }
+    @Test fun aFoundUpdateIsNeverForgotten() {
+        val apk = ByteArray(9_000) { 5 }; val file = "BandVitals-arm64.apk"
+        Updater.open = { answer(apk).toByteArray().inputStream() }; work { Updater.check(c, quiet = true, mine = "2.0.1", file = file) }; assertEquals("9.0.1", Updater.found(c, "2.0.1")!!.version)
+        // The app was closed and opened again.
+        Updater.state = Updater.State.Idle; work { Updater.resume(c, "2.0.1") { true } }; assertEquals("9.0.1", (Updater.state as Updater.State.Ready).r.version)
+        // No internet: the quiet check leaves it, and a check you ask for says why and stays on Today.
+        Updater.open = { throw java.net.UnknownHostException() }; work { Updater.check(c, quiet = true, mine = "2.0.1", file = file) }; assertTrue(Updater.state is Updater.State.Ready)
+        work { Updater.check(c, mine = "2.0.1", file = file) }; assertTrue((Updater.state as Updater.State.Failed).late)
+        // Installed: it is gone.
+        assertEquals(null, Updater.found(c, "9.0.1")); Updater.state = Updater.State.Idle; work { Updater.resume(c, "9.0.1") { true } }; assertEquals(Updater.State.Idle, Updater.state)
+    }
     @Test fun dailyCheckIsYourChoice() {
-        val now = 1_800_000_000_000L; assertFalse(Updater.due(c, now)); Updater.setAuto(c, true); assertTrue(Updater.due(c, now)); c.getSharedPreferences("update", 0).edit().putLong("last", now - 3_600_000).commit(); assertFalse(Updater.due(c, now)); assertTrue(Updater.due(c, now + 86_400_000))
+        val now = 1_800_000_000_000L; assertTrue("on unless you switch it off", Updater.due(c, now)); Updater.setAuto(c, false); assertFalse(Updater.due(c, now)); Updater.setAuto(c, true); assertTrue(Updater.due(c, now)); c.getSharedPreferences("update", 0).edit().putLong("last", now - 3_600_000).commit(); assertFalse(Updater.due(c, now)); assertTrue(Updater.due(c, now + 86_400_000))
         val told = Intent().putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE_STORAGE); UpdateAnswer().onReceive(c, told); assertTrue(Updater.state is Updater.State.Failed)
     }
     /** Asks the real GitHub. Only with LIVE=1, as a test shouldn't fail because a site is down. */

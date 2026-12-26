@@ -34,6 +34,10 @@ class NudgeTest {
         Nudge.charge(c, 10, 20.0, 7.0, t.atTime(20, 0)); Nudge.charge(c, 9, 20.0, 7.0, t.atTime(21, 0)); assertEquals(2, notes.size)
         Nudge.clear(c); Nudge.set(c, Nudge.Kind.CHARGE, false); Nudge.charge(c, 10, 20.0, 7.0, t.atTime(20, 0)); assertEquals(2, notes.size)
     }
+    @Test fun aReminderFromOldReadingsIsCalledOff() {
+        val p = Profile(LocalDate.of(1995, 5, 5), true, 178.0, 76.0, 8.0); val at = Nudge.windAt(Insights.tonight(days, 8.0, t).bed, t.atTime(18, 0))!!
+        Nudge.plan(c, days, p, t.atTime(18, 0)); Nudge.plan(c, emptyMap(), p, t.atTime(19, 0)); Nudge.wind(c, at); assertTrue("no time is known any more", notes.isEmpty())
+    }
     @Test fun lateSleepersAreRemindedEveryNight() {
         val p = Profile(LocalDate.of(1995, 5, 5), true, 178.0, 76.0, 8.0); val late: Days = (0L..13L).associate { t.minusDays(it) to mapOf(Metric.SLEEP to 8.0, Metric.BED to 6.0, Metric.WAKE to 14.5, Metric.AWAKE to .5) }
         val at = Nudge.windAt(Insights.tonight(late, 8.0, t).bed, t.atTime(18, 0))!!; assertTrue("$at", at.toLocalDate() == t.plusDays(1) && at.hour >= 4)
@@ -125,7 +129,7 @@ class TourTest {
     }
 }
 
-private fun shot(name: String, n: SemanticsNodeInteraction) { val v = (n.fetchSemanticsNode().root as androidx.compose.ui.platform.ViewRootForTest).view
+internal fun shot(name: String, n: SemanticsNodeInteraction) { val v = (n.fetchSemanticsNode().root as androidx.compose.ui.platform.ViewRootForTest).view
     val b = android.graphics.Bitmap.createBitmap(v.width, v.height, android.graphics.Bitmap.Config.ARGB_8888); v.draw(android.graphics.Canvas(b)); java.io.File("build/screens/$name.png").apply { parentFile!!.mkdirs() }.outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } }
 
 /** What the app may do is listed in full, with the reason. */

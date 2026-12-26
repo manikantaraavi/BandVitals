@@ -44,6 +44,11 @@ class BackupTest {
         // Set aside under its own number, whatever else was left out.
         val aside = File(c.filesDir, "restore_old").apply { mkdirs() }; assertTrue(File(c.filesDir, "user/daylog.json").renameTo(File(aside, "4"))); Backup.repair(c); assertEquals(4, DayLog(c).data.feel[t]); assertEquals(setOf(Habit.COFFEE), Journal(c).days[t])
     }
+    @Test fun coloursAlarmStrengthAndUpdateChoiceAreKept() {
+        fill(); val look = c.getSharedPreferences("look", 0); look.edit().putString("colours", "SUNSET").commit(); val s = Wake.Strength.entries.first { it != Wake.Strength.STRONG }; Wake.keep(c, s); Updater.setAuto(c, false); val b = Backup.make(c)
+        look.edit().remove("colours").commit(); Wake.keep(c, Wake.Strength.STRONG); Updater.setAuto(c, true); Backup.restore(c, b)
+        assertEquals("SUNSET", look.getString("colours", null)); assertEquals(s, Wake.strength); assertFalse(Updater.auto(c)); Updater.setAuto(c, true); Wake.keep(c, Wake.Strength.STRONG)
+    }
     @Test fun whoWritesTheNoteIsKept() {
         fill(); LocalAi.pick(c, LocalAi.Writer.RULES); val b = Backup.make(c); LocalAi.pick(c, LocalAi.Writer.FILE); val f = Backup.make(c)
         Backup.restore(c, b); assertEquals(LocalAi.Writer.RULES, LocalAi.writer(c)); Backup.restore(c, f); assertEquals("its model isn't here", LocalAi.Writer.BEST, LocalAi.writer(c))

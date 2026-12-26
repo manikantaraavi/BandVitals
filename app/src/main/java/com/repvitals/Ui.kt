@@ -78,8 +78,8 @@ fun App(vm: MainViewModel) {
     val light = when (vm.mode) { Mode.PHONE -> !isSystemInDarkTheme(); Mode.LIGHT -> true; Mode.DARK -> false }
     val context = LocalContext.current
     // The clock and gesture bar have to stay readable on either background.
-    LaunchedEffect(light) { (context as? MainActivity)?.bars(light) }
-    Look(light) { Screens(vm) }
+    LaunchedEffect(light, vm.colours) { (context as? MainActivity)?.bars(light, vm.colours) }
+    Look(light, vm.colours) { Screens(vm) }
 }
 
 @Composable
@@ -199,10 +199,10 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
     val sleep = Scoring.sleep(days, date, p.sleepNeedH); val effort = Scoring.effort(day)
     val target = Insights.effortTarget(days, p, date, recovery?.value)
 
-    DayTitle(vm, null, if (date == today) vm.lastRead?.let { t -> "Band read ${ago(t)}" + (vm.battery?.let { ". Battery ${it.percent}%" + if (it.charge == 1) ", charging" else "" } ?: "") + if (vm.bluetoothOn) "" else ". Bluetooth is off" } else null)
+    DayTitle(vm, null, if (date == today && vm.battery == null) vm.lastRead?.let { "Band read ${ago(it)}" + if (vm.bluetoothOn) "" else ". Bluetooth is off" } else null)
     vm.battery?.takeIf { date == today && it.percent <= 20 && it.charge != 1 && it.charge != 3 }?.let { Panel { Text("Charge your band", style = body(17, Bad, 600)); Note("Its battery is at ${it.percent}%, so it may not last the night.") } }
     if (vm.repStep != null) Syncing(vm.repStep!!, vm.repProgress) else if (vm.syncing) Busy()
-    RingingCard(); if (date == today) UpdateNews(vm); if (date == today) { TourCard(vm); BackupReminder(vm) }
+    RingingCard(); UpdateNews(vm); if (date == today) BandTop(vm) { open(4) }; if (date == today) { TourCard(vm); BackupReminder(vm) }
     if (days.isEmpty() && !vm.syncing) Panel("No readings yet") {
         Note("Read your Noise REP directly, or type in the numbers you see in NoiseFit.")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { MainButton("Connect") { open(4) }; QuietButton("Enter by hand") { editing = true } }
@@ -587,11 +587,23 @@ private fun SleepScreen(vm: MainViewModel, p: Profile) {
     }
     val habits = remember(days) { listOfNotNull(Findings.steadyRun(days, today), Findings.weekendShift(days, today), Findings.lateNights(days, today)) }
     if (habits.isNotEmpty()) Section("What your nights show") { habits.forEach { Text(it, style = body(17, Ink)) } }
+    vm.extras.oxygen[date]?.let { OxygenCard(it, date == now) }
     val night = listOf(Metric.RHR, Metric.RESP, Metric.SPO2, Metric.SKIN_TEMP).filter { it in day }
     if (night.isNotEmpty()) Panel("Overnight") {
         var opened by rememberSaveable(date) { mutableStateOf<Metric?>(null) }
         night.forEach { m -> val u = Insights.usual(days, m, date); Reading(days, m, day.getValue(m), date, u, u?.let { "Usual ${m.show(it.start)} to ${m.show(it.endInclusive)}" } ?: "Learning your usual", opened == m) { opened = if (opened == m) null else m } }
     }
+}
+
+@Composable
+internal fun OxygenCard(o: RepProtocol.Oxygen, last: Boolean) = Panel("Blood oxygen", if (o.enough) null else "Not enough readings") {
+    val n = o.points.size; val night = if (last) "last night" else "this night"
+    if (n >= 3) OxygenChart(o)
+    if (o.enough) { Line("Average", "${o.average.f(0)}%", "$n readings. The dashed line marks it")
+        o.lowest?.let { (t, v) -> Line("Lowest reading", "$v%", "At ${clock(t.hour + t.minute / 60.0)}" + if (o.alone) ". The readings around it were higher, so it may be movement" else "") } }
+    else { Note(if (n == 0) "The band took no blood oxygen readings $night." else "The band took ${if (n == 1) "1 reading" else "$n readings"} $night. An average needs at least ${RepProtocol.Oxygen.LEAST}, spread over 3 hours, so none is shown.")
+        Note("Wear the band snugly, a finger's width above the wrist bone. Cold hands and movement also stop readings.", Muted) }
+    Note("Wrist readings can be a few points off. This isn't a medical test. If you often see low readings or wake up tired, ask a doctor.", Muted)
 }
 
 /** [counted] is what the day's score includes: naps before 6 pm, and any from the evening before. */
@@ -686,7 +698,7 @@ private fun LivePanel(vm: MainViewModel, p: Profile) {
         } else if (live.samples.isNotEmpty()) {
             val v = live.samples.map { it.second }
             Line("Average", "${v.average().f(0)} bpm"); Line("Highest", "${v.max().f(0)} bpm")
-            if (live.seconds >= 60) { MainButton("Save as workout") { vm.saveWorkout() }; QuietButton("Save as morning check") { vm.saveMorningCheck() } } else Note("Too short to save. Record at least 1 minute.")
+            if (live.seconds >= 60) { MainButton("Save as workout") { vm.saveWorkout() }; if (Insights.lyingStill(v, Insights.restFor(vm.days, LocalDate.now()), p.maxHr(LocalDate.now()))) QuietButton("Save as morning check") { vm.saveMorningCheck() } } else Note("Too short to save. Record at least 1 minute.")
             QuietButton("Discard") { vm.discardLive() }
         } else if (on) {
             MainButton("Start recording", bpm != null && !stuck) { vm.startLive() }
@@ -824,7 +836,7 @@ private fun BandScreen(vm: MainViewModel, p: Profile, page: BandPage?) {
         BandPage.BATTERY -> BatteryPage(vm)
         BandPage.PROFILE -> ProfilePage(vm, p)
         BandPage.REMINDERS -> RemindersCard(vm)
-        BandPage.LOOK -> { Section("Appearance") { Pills(Mode.entries, vm.mode, Mode::word) { vm.pickMode(it) } }; WidgetsCard(vm) }
+        BandPage.LOOK -> { Section("Appearance") { Pills(Mode.entries, vm.mode, Mode::word) { vm.pickMode(it) }; Text("Colours", style = body(16, Ink, 500)); Pills(Colours.entries, vm.colours, Colours::word) { vm.pickColours(it) } }; WidgetsCard(vm) }
         BandPage.AI -> AiCard(vm)
         BandPage.BACKUP -> { BackupCard(vm); DataCards(vm) }
         BandPage.HEALTH -> HealthPage(vm)
@@ -861,10 +873,18 @@ private fun BandMenu(vm: MainViewModel, p: Profile) {
         MenuRow(BandPage.PRIVACY.title, "What the app may do, and why", click = open(BandPage.PRIVACY))
     }
     Section("App") {
-        MenuRow(BandPage.UPDATE.title, (Updater.state as? Updater.State.Ready)?.let { "Version ${it.r.version} is ready" } ?: "Version ${Updater.version(c)}", click = open(BandPage.UPDATE))
+        MenuRow(BandPage.UPDATE.title, Updater.found(LocalContext.current)?.let { "Version ${it.version} is ready" } ?: "Version ${Updater.version(c)}", click = open(BandPage.UPDATE))
         MenuRow("Take the tour", "What each tab shows") { vm.touring = true }
         MenuRow(BandPage.DETAILS.title, "Finding the band, app log", click = open(BandPage.DETAILS))
     }
+}
+
+/** The band on top of Today: its light beats with your pulse while the heart rate is live. */
+@Composable
+private fun BandTop(vm: MainViewModel, open: () -> Unit) {
+    val b = vm.battery ?: return; val low = b.percent <= 20 && b.charge != 1 && b.charge != 3
+    BandHero(b.percent, when { b.charge == 1 -> "Charging"; b.charge == 3 -> "Full"; else -> leftNow(vm, b)?.let { d -> if (d <= 0) "May be empty by now" else if (d < 1) "Less than a day left" else "About ${d.f(if (d < 3) 1 else 0)} days left" } },
+        if (!vm.bluetoothOn) "Bluetooth is off" else vm.lastRead?.let { "Read ${ago(it)}" }, vm.repBpm.takeIf { vm.repLive && vm.repPulse != PulseCheck.State.STUCK }, low, open)
 }
 
 @Composable

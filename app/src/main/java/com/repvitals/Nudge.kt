@@ -40,7 +40,9 @@ object Nudge {
     /** Sets tonight's wind-down alarm again from the newest readings. Asking twice only moves the same alarm. */
     fun plan(c: Context, days: Days, p: Profile, now: LocalDateTime = LocalDateTime.now()) {
         if (!on(c, Kind.WIND) || !Coach.allowed(c)) return
-        val bed = Insights.tonight(days, p.sleepNeedH, now.toLocalDate()).bed; val at = windAt(bed, now) ?: return
+        val bed = Insights.tonight(days, p.sleepNeedH, now.toLocalDate()).bed; val at = windAt(bed, now)
+        // Without a time for tonight, one planned from older readings must not ring.
+        if (at == null) { if (runCatching { LocalDateTime.parse(prefs(c).getString("for", null)) }.getOrNull()?.isAfter(now) == true) { cancel(c); prefs(c).edit().remove("for").apply() }; return }
         if (sent(c, Kind.WIND) == now.toLocalDate().toString()) return
         prefs(c).edit().putFloat("bed", bed!!.toFloat()).putString("for", at.toString()).putString("night", now.toLocalDate().toString()).apply()
         c.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(), intent(c))

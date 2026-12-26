@@ -196,6 +196,13 @@ class ScoringTest {
         RepProtocol.daily(listOf(night), null, ny).getValue(d).let { assertEquals(-1.0, it.getValue(Metric.BED), .01); assertEquals(7.0, it.getValue(Metric.WAKE), .01) }
         // Asleep 9:00 to 16:00, known only from breathing.
         val breath = reply(d, RepProtocol.M_BREATH, RepProtocol.sub(2, ByteArray(288) { if (it in 108 until 192) 14 else 0 }))
+        // Blood oxygen: only readings inside the night count, and a few of them make no average.
+        fun air(every: Int, until: Int = 192) = mutableMapOf<LocalDate, RepProtocol.Oxygen>().let { o -> val s = listOf(breath, reply(d, RepProtocol.M_SPO2, RepProtocol.sub(3, ByteArray(288) { if (it == 0) 71 else if (it == 132) 88 else if (it in 108 until until && it % every == 0) 97 else 0 })))
+            RepProtocol.daily(s, null, oxygen = o)[d]?.get(Metric.SPO2) to o.getValue(d) }
+        air(3).let { (avg, o) -> assertTrue(o.enough); assertEquals(28, o.points.size); assertEquals((27 * 97 + 88) / 28.0, avg!!, 1e-9); assertEquals(88, o.lowest!!.second); assertEquals(d.atTime(11, 0), o.lowest!!.first); assertTrue(o.alone) }
+        air(12).let { (avg, o) -> assertFalse(o.enough); assertNull(avg); assertEquals(7, o.points.size) }
+        // Many readings in under an hour are not a night either.
+        air(1, 120).let { (avg, o) -> assertEquals(13, o.points.size); assertFalse(o.enough); assertNull(avg) }
         RepProtocol.daily(listOf(breath), null, india).getValue(d).let { assertEquals(7.0, it.getValue(Metric.SLEEP), .1); assertEquals(9.0, it.getValue(Metric.BED), .1) }
     }
 

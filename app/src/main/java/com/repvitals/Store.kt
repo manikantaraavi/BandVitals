@@ -39,8 +39,8 @@ data class Saved(
             // Older versions could file a lone afternoon nap as the night.
             val old = band[d].orEmpty().let { o -> if (Metric.NAP in v && Metric.SLEEP !in v && Metric.AWAKE !in v && (o[Metric.SLEEP] ?: 9.0) < 3 && o[Metric.BED]?.let { it >= 9 && it < 21 } == true) o - SLEEP_SET else o }
             val new = if (isNap(old, v)) v - SLEEP_SET - NIGHT_SET.filter { it in old }.toSet() + (Metric.NAP to maxOf(v.getValue(Metric.SLEEP), v[Metric.NAP] ?: 0.0)) else if (Metric.AWAKE in old && Metric.AWAKE !in v) v - SLEEP_SET else v // keep the full record over an estimate
-            // A full reading that no longer has a load, HRV or nap for the day replaces the older one that did.
-            (if (v.size > 1) (if (Metric.SLEEP in new) old - SLEEP_SET else old) - (setOf(Metric.TRIMP, Metric.HRV, Metric.NAP) - v.keys - (if (isNap(old, v)) setOf(Metric.HRV) else emptySet())) else old) + new.mapValues { (m, x) -> if (m == Metric.STEPS) maxOf(x, old[m] ?: 0.0) else x }
+            // A full reading that no longer has a load, HRV, nap or enough blood oxygen for the day replaces the older one that did.
+            (if (v.size > 1) (if (Metric.SLEEP in new) old - SLEEP_SET else old) - (setOf(Metric.TRIMP, Metric.HRV, Metric.NAP) + (if (Metric.SLEEP in new) setOf(Metric.SPO2) else emptySet()) - v.keys - (if (isNap(old, v)) setOf(Metric.HRV) else emptySet())) else old) + new.mapValues { (m, x) -> if (m == Metric.STEPS) maxOf(x, old[m] ?: 0.0) else x }
         })
         val kept = phone.mapValues { (d, m) -> m + (Metric.STEPS to (bandSteps(d) + (m[Metric.STEPS] ?: 0.0) - next.bandSteps(d)).coerceAtLeast(0.0)) }
         return next.copy(phone = if (final) phone + steps.extra else steps.extra + kept,

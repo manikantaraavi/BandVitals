@@ -60,7 +60,8 @@ object Wake {
     }
     fun off(c: Context) { c.getSystemService(AlarmManager::class.java).cancel(ring(c)); rang(c) }
     internal fun rang(c: Context) { prefs(c).edit().remove("at").commit(); at = null }
-    fun pick(c: Context, s: Strength) { prefs(c).edit().putString("strength", s.name).apply(); strength = s; buzz(c, s, false) }
+    fun keep(c: Context, s: Strength) { prefs(c).edit().putString("strength", s.name).apply(); strength = s }
+    fun pick(c: Context, s: Strength) { keep(c, s); buzz(c, s, false) }
     /** Reads what was set and arms it again, after a restart, an update or a clock change. One that has gone by is dropped, and [tell] says so. */
     fun restore(c: Context, now: LocalDateTime = LocalDateTime.now(), tell: Boolean = true) {
         strength = Strength.entries.find { it.name == prefs(c).getString("strength", null) } ?: Strength.STRONG
@@ -146,8 +147,8 @@ private fun PickTime(first: LocalTime, close: () -> Unit, done: (LocalTime) -> U
     val s = rememberTimePickerState(first.hour, first.minute, false)
     Column(Modifier.background(PanelTop, RoundedCornerShape(28.dp)).verticalScroll(rememberScrollState()).padding(20.dp), Arrangement.spacedBy(16.dp), Alignment.CenterHorizontally) {
         Text("Wake me at", Modifier.fillMaxWidth().semantics { heading() }, style = display(20, weight = 500))
-        TimePicker(s, colors = TimePickerDefaults.colors(clockDialColor = Sunk, clockDialSelectedContentColor = SignalInk, clockDialUnselectedContentColor = Ink, selectorColor = Signal, containerColor = PanelTop, periodSelectorBorderColor = Muted, periodSelectorSelectedContainerColor = androidx.compose.ui.graphics.lerp(PanelTop, Signal, .3f), periodSelectorUnselectedContainerColor = PanelTop,
-            periodSelectorSelectedContentColor = Ink, periodSelectorUnselectedContentColor = Ink, timeSelectorSelectedContainerColor = Signal, timeSelectorUnselectedContainerColor = Sunk, timeSelectorSelectedContentColor = SignalInk, timeSelectorUnselectedContentColor = Ink))
+        TimePicker(s, colors = TimePickerDefaults.colors(clockDialColor = Sunk, clockDialSelectedContentColor = SignalInk, clockDialContentColor = Ink, selectorColor = Signal, containerColor = PanelTop, periodSelectorBorderColor = Muted, periodSelectorSelectedContainerColor = androidx.compose.ui.graphics.lerp(PanelTop, Signal, .3f), periodSelectorContainerColor = PanelTop,
+            periodSelectorSelectedContentColor = Ink, periodSelectorContentColor = Ink, timeSelectorSelectedContainerColor = Signal, timeSelectorContainerColor = Sunk, timeSelectorSelectedContentColor = SignalInk, timeSelectorContentColor = Ink))
         FlowRow(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) { MainButton("Set alarm") { done(LocalTime.of(s.hour, s.minute)) }; QuietButton("Cancel", click = close) }
     }
 }

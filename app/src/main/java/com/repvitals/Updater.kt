@@ -50,9 +50,13 @@ object Updater {
     private class Stop(why: String) : Exception(why)
 
     private fun prefs(c: Context) = c.getSharedPreferences("update", Context.MODE_PRIVATE)
-    fun auto(c: Context) = prefs(c).getBoolean("auto", false)
+    fun auto(c: Context) = prefs(c).getBoolean("auto", true)
     fun setAuto(c: Context, on: Boolean) = prefs(c).edit().putBoolean("auto", on).apply()
-    fun due(c: Context, now: Long = System.currentTimeMillis()) = auto(c) && now - prefs(c).getLong("last", 0) !in 0 until 86_400_000L
+    fun due(c: Context, now: Long = System.currentTimeMillis()) = auto(c) && now - prefs(c).getLong("last", 0) !in 0 until 6 * 3_600_000L
+    /** A newer version that was found stays known until it is installed, so Today keeps showing it. */
+    fun found(c: Context, mine: String = version(c)): Release? = kept(c, "found")?.takeIf { newer(it.version, mine) }
+    private fun kept(c: Context, key: String) = prefs(c).getString(key, null)?.split("\n")?.takeIf { it.size == 4 }?.let { (v, u, n, s) -> Release(v, u, n.toLongOrNull() ?: 0, s) }
+    private fun keep(c: Context, key: String, r: Release?) = prefs(c).edit().apply { if (r == null) remove(key) else putString(key, listOf(r.version, r.url, r.bytes, r.sha256).joinToString("\n")) }.apply()
     fun version(c: Context): String = runCatching { c.packageManager.getPackageInfo(c.packageName, 0).versionName }.getOrNull().orEmpty()
 
     private fun parts(s: String) = if (Regex("v?\\d+(\\.\\d+)*").matches(s)) s.removePrefix("v").split('.').map { it.toIntOrNull() ?: 0 } else null
@@ -78,13 +82,15 @@ object Updater {
 
     /** [quiet]: the daily check, which says nothing unless there is something new. */
     suspend fun check(c: Context, quiet: Boolean = false, mine: String = version(c), file: String = Update.file(Build.SUPPORTED_ABIS.toList())) {
-        if (state is State.Checking || state is State.Loading || quiet && state !is State.Idle) return
+        if (state is State.Checking || state is State.Loading || quiet && (state is State.Install || state is State.Failed && (state as State.Failed).late)) return
+        val before = state
         if (!quiet) state = State.Checking
         state = try {
             val r = withContext(Dispatchers.IO) { read(open(LATEST).use { it.readBytes().decodeToString() }, file) } ?: throw Stop("The newest release has no file for this phone")
             prefs(c).edit().putLong("last", System.currentTimeMillis()).apply()
+            keep(c, "found", r.takeIf { newer(it.version, mine) })
             if (newer(r.version, mine)) State.Ready(r) else if (quiet) State.Idle else State.Newest
-        } catch (e: CancellationException) { state = State.Idle; throw e } catch (e: Exception) { if (quiet) State.Idle else State.Failed(words(e)) }
+        } catch (e: CancellationException) { state = if (quiet) before else found(c, mine)?.let { State.Ready(it) } ?: State.Idle; throw e } catch (e: Exception) { if (quiet) before else State.Failed(words(e), found(c, mine) != null) }
     }
 
     private fun apk(c: Context) = File(c.cacheDir, "update/BandVitals.apk")
@@ -101,7 +107,7 @@ object Updater {
                 if (n != r.bytes || sum.digest().joinToString("") { "%02x".format(it) } != r.sha256 || !right(f)) throw Stop("The file wasn't complete or wasn't ours, so it was deleted. Try again")
             }
             // Android can end the app when you allow installs, so the finished download is remembered.
-            prefs(c).edit().putString("waiting", listOf(r.version, r.url, r.bytes, r.sha256).joinToString("\n")).apply()
+            keep(c, "waiting", r)
             State.Install(r, !c.packageManager.canRequestPackageInstalls())
         } catch (e: CancellationException) { f.delete(); state = State.Ready(r); throw e } catch (e: Exception) { f.delete(); State.Failed(words(e), true) }
     }
@@ -127,10 +133,10 @@ object Updater {
     /** On start: a finished download goes on where it was, if it is still exactly that file and newer than the app. Anything else is only in the way. */
     suspend fun resume(c: Context, mine: String = version(c), right: (File) -> Boolean = { ours(c, it) }) {
         if (state !is State.Idle) return
-        val r = prefs(c).getString("waiting", null)?.split("\n")?.takeIf { it.size == 4 }?.let { (v, u, n, s) -> Release(v, u, n.toLongOrNull() ?: 0, s) }; val f = apk(c)
+        val r = kept(c, "waiting"); val f = apk(c)
         val good = r != null && newer(r.version, mine) && withContext(Dispatchers.IO) { runCatching { f.length() == r.bytes && sum(f) == r.sha256 && right(f) }.getOrDefault(false) }
         if (state !is State.Idle) return
-        if (good) state = State.Install(r!!, !c.packageManager.canRequestPackageInstalls()) else { prefs(c).edit().remove("waiting").apply(); tidy(c) }
+        if (good) state = State.Install(r!!, !c.packageManager.canRequestPackageInstalls()) else { keep(c, "waiting", null); tidy(c); found(c, mine)?.let { state = State.Ready(it) } }
     }
     private fun sum(f: File) = MessageDigest.getInstance("SHA-256").let { m -> f.inputStream().use { i -> val b = ByteArray(65_536); while (true) { val k = i.read(b); if (k < 0) break; m.update(b, 0, k) } }; m.digest().joinToString("") { "%02x".format(it) } }
     fun tidy(c: Context) { if (state is State.Idle) runCatching { File(c.cacheDir, "update").deleteRecursively() } }
@@ -176,12 +182,12 @@ internal fun UpdateCard(vm: MainViewModel) {
     Section("Update") {
         Line("Your version", Updater.version(c)); UpdateSteps(vm)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).padding(end = 12.dp)) { Text("Check once a day", style = body(16, Ink, 500)); Text("When you open the app. A new version then shows on Today", style = body(14, Muted)) }
-            Toggle("Check once a day", auto) { auto = !auto; Updater.setAuto(c, auto) } }
+            Column(Modifier.weight(1f).padding(end = 12.dp)) { Text("Check by itself", style = body(16, Ink, 500)); Text("When you open the app, every 6 hours at most. A new version stays on Today until you install it", style = body(14, Muted)) }
+            Toggle("Check by itself", auto) { auto = !auto; Updater.setAuto(c, auto) } }
         Note("This is the only thing the app uses the internet for. It asks GitHub for the newest version and sends nothing about you or your readings.", Muted)
     }
 }
 
-/** On Today, only once a newer version was found. */
+/** On top of Today, whichever day is open, from when a newer version is found until it is installed. */
 @Composable
-internal fun UpdateNews(vm: MainViewModel) { val s = Updater.state; if (s is Updater.State.Ready || s is Updater.State.Loading || s is Updater.State.Install || s is Updater.State.Failed && s.late) Panel("Update") { UpdateSteps(vm) } }
+internal fun UpdateNews(vm: MainViewModel) { val c = LocalContext.current; val s = Updater.state; if (s is Updater.State.Checking && remember(s) { Updater.found(c) != null } || s is Updater.State.Ready || s is Updater.State.Loading || s is Updater.State.Install || s is Updater.State.Failed && s.late) Panel("Update") { UpdateSteps(vm) } }

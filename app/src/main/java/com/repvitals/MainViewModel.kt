@@ -121,7 +121,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var naps by mutableStateOf<List<RepProtocol.Nap>>(emptyList()); private set
     /** What the band knows beyond the scores, by day. */
     class Extras(val nights: Map<LocalDate, RepProtocol.NightDetail> = emptyMap(), val sports: List<RepProtocol.Sport> = emptyList(), val moved: Map<LocalDate, RepProtocol.Moved> = emptyMap(),
-        val energy: Map<LocalDate, List<Pair<java.time.LocalDateTime, Int>>> = emptyMap(), val stress: Map<LocalDate, List<Pair<java.time.LocalDateTime, Int>>> = emptyMap())
+        val energy: Map<LocalDate, List<Pair<java.time.LocalDateTime, Int>>> = emptyMap(), val stress: Map<LocalDate, List<Pair<java.time.LocalDateTime, Int>>> = emptyMap(), val oxygen: Map<LocalDate, RepProtocol.Oxygen> = emptyMap())
     var extras by mutableStateOf(Extras()); private set
     /** How much of the band has been read, 0 to 1. Null until reading starts. */
     var repProgress by mutableStateOf<Float?>(null); private set
@@ -147,6 +147,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val looks = app.getSharedPreferences("look", android.content.Context.MODE_PRIVATE)
     var mode by mutableStateOf(Mode.entries.firstOrNull { it.name == looks.getString("mode", null) } ?: Mode.PHONE); private set
+    var colours by mutableStateOf(Colours.entries.firstOrNull { it.name == looks.getString("colours", null) } ?: Colours.CLASSIC); private set
+    fun pickColours(k: Colours) { colours = k; looks.edit().putString("colours", k.name).apply() }
     fun pickMode(m: Mode) { mode = m; looks.edit().putString("mode", m.name).apply(); refreshWidgets() }
 
     /** Turns the saved band replies into daily readings. */
@@ -159,7 +161,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val water = Water(app)
     val journal = Journal(app)
     val dayLog = DayLog(app)
-    init { Wake.restore(app); update { Updater.resume(app); if (Updater.due(app)) Updater.check(app, quiet = true) } }
+    init { Wake.restore(app) }
+    /** Each time the app comes to the front: an update that was found or downloaded shows again, and now and then GitHub is asked for a newer one. */
+    fun lookForUpdate() { if (updating?.isActive != true) update { Updater.resume(getApplication()); if (Updater.due(getApplication())) Updater.check(getApplication(), quiet = true) } }
     private var updating: kotlinx.coroutines.Job? = null
     /** In the view model, so a download goes on while you look at another tab. */
     fun update(work: suspend () -> Unit) { updating?.cancel(); updating = viewModelScope.launch { work() } }
@@ -230,8 +234,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { phoneSteps.sample() }
             power = Power.of(all, repRaw); wear = Wear.of(repRaw.allBattery()); repRaw.batteryLog().lastOrNull()?.let { battery = it.second; batteryAt = it.first }
             fun line(m: Int) = all.filter { it.metric == m }.associate { s -> s.date to RepProtocol.slots(s).filter { it.second in 1..100 } }.filterValues { it.size >= 2 }
-            naps = mutableListOf<RepProtocol.Nap>().also { RepProtocol.daily(all, null, found = it) }
-            extras = Extras(RepProtocol.nights(all), RepProtocol.sports(all), all.filter { it.metric == RepProtocol.M_ACTIVITY }.associate { it.date to RepProtocol.moved(it) }, line(RepProtocol.M_21), line(RepProtocol.M_STRESS))
+            val oxygen = mutableMapOf<LocalDate, RepProtocol.Oxygen>()
+            naps = mutableListOf<RepProtocol.Nap>().also { RepProtocol.daily(all, null, found = it, oxygen = oxygen) }
+            extras = Extras(RepProtocol.nights(all), RepProtocol.sports(all), all.filter { it.metric == RepProtocol.M_ACTIVITY }.associate { it.date to RepProtocol.moved(it) }, line(RepProtocol.M_21), line(RepProtocol.M_STRESS), oxygen)
             pulse = all.filter { it.metric == RepProtocol.M_HR }.associate { s ->
                 val bins = RepProtocol.slots(s).filter { it.second in 25..240 }.groupBy({ (it.first.hour * 60 + it.first.minute) / 5 }, { it.second })
                 s.date to List(288) { bins[it]?.average() }
@@ -508,7 +513,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.IO) { work(c) }; RepLog.add(c, RepLog.What.RESTORED); message = done
         } catch (e: CancellationException) { throw e } catch (e: Exception) { RepLog.fault(c, RepLog.What.BACKUP_FAILED, e); message = words(e, "Couldn't restore. Your data was not changed.") }
         apply(withContext(Dispatchers.IO) { store.open() }.saved); water.load(); journal.load(); dayLog.load(); Goals.load(c); Cards.load(c); noteJob?.cancel(); writer = LocalAi.writer(c); note = null; noteFacts = emptyList(); extras = Extras(); naps = emptyList(); pulse = emptyMap()
-        looks.getString("mode", null)?.let { m -> Mode.entries.firstOrNull { it.name == m } }?.let { mode = it }
+        looks.getString("mode", null)?.let { m -> Mode.entries.firstOrNull { it.name == m } }?.let { mode = it }; looks.getString("colours", null)?.let { k -> Colours.entries.firstOrNull { it.name == k } }?.let { colours = it }
         if (saved.profile != null) { RepJob.schedule(c); decodeBand(); sync() }
         showBackup(); refreshWidgets()
     }

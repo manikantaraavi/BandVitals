@@ -8,7 +8,7 @@ val version = providers.fileContents(rootProject.layout.projectDirectory.file("v
 val build = version.split(".").map { it.toInt() }.let { (a, b, c) -> require(b < 100 && c < 100) { "version.txt: 99 is the highest" }; a * 10_000 + b * 100 + c }
 android {
     namespace = "com.repvitals"
-    compileSdk { version = release(36) { minorApiLevel = 1 } }
+    compileSdk { version = release(37) { minorApiLevel = 2 } }
     defaultConfig {
         applicationId = "com.repvitals"
         minSdk = 26
@@ -34,19 +34,19 @@ android {
     testOptions { unitTests { isIncludeAndroidResources = true; all { it.maxParallelForks = 3; it.setForkEvery(1) } } }
 }
 dependencies {
-    implementation(platform("androidx.compose:compose-bom:2026.02.01"))
+    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")
-    implementation("androidx.activity:activity-compose:1.10.1")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4")
+    implementation("androidx.activity:activity-compose:1.13.1")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
     implementation("androidx.health.connect:connect-client:1.1.0")
     implementation("com.google.mlkit:genai-prompt:1.0.0")
     // Runs a text model that the user picks as a file, on 64-bit phones. It never downloads anything.
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.21.0")
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.robolectric:robolectric:4.16")
-    testImplementation("androidx.test:core:1.6.1")
+    testImplementation("org.robolectric:robolectric:4.18.1")
+    testImplementation("androidx.test:core:1.7.0")
     testImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

@@ -409,8 +409,22 @@ object RepProtocol {
         f.v in MOMENTS -> java.time.Instant.ofEpochSecond(f.v).atZone(zone).format(java.time.format.DateTimeFormatter.ofPattern("d MMM HH:mm"))
         else -> "${f.v}" } }
 
+    /** Blood oxygen through one night. An average of a few readings can mislead, so [enough] asks for an hour of them, spread over three. That limit is our own: no brand publishes one. */
+    class Oxygen(val points: List<Pair<LocalDateTime, Int>>, val from: LocalDateTime, val to: LocalDateTime) {
+        private val fives = points.map { it.first.toLocalDate() to it.first.toSecondOfDay() / 300 }.distinct().size
+        val enough = fives >= LEAST && points.map { it.first.toLocalDate() to it.first.hour }.distinct().size >= 3
+        val average get() = points.map { it.second }.average()
+        /** The first of the lowest readings. */
+        val lowest = points.minByOrNull { it.second }
+        /** The lowest stands by itself: what was read within a quarter of an hour of it is at least 3 points higher. On a wrist that is often movement. */
+        val alone = lowest?.let { l -> points.filter { it !== l && java.time.Duration.between(it.first, l.first).abs().toMinutes() <= 15 }.let { near -> near.isNotEmpty() && near.all { it.second >= l.second + 3 } } } ?: false
+        private fun LocalDateTime.toSecondOfDay() = toLocalTime().toSecondOfDay()
+        companion object { const val LEAST = 12
+            fun of(all: List<Pair<LocalDateTime, Int>>, from: LocalDateTime, to: LocalDateTime) = Oxygen(all.filter { it.first in from..to }.sortedBy { it.first }.distinctBy { it.first }, from, to) }
+    }
+
     /** Decodes everything held for a set of days. Heart rate from the evening before counts towards a night. */
-    fun daily(all: List<Series>, profile: Profile?, zone: ZoneId = ZoneId.systemDefault(), found: MutableList<Nap>? = null, skip: List<DayLog.Span> = emptyList()): Days {
+    fun daily(all: List<Series>, profile: Profile?, zone: ZoneId = ZoneId.systemDefault(), found: MutableList<Nap>? = null, skip: List<DayLog.Span> = emptyList(), oxygen: MutableMap<LocalDate, Oxygen>? = null): Days {
         val out = mutableMapOf<LocalDate, MutableMap<Metric, Double>>()
         fun put(d: LocalDate, m: Metric, v: Double) { out.getOrPut(d) { mutableMapOf() }[m] = v }
         fun of(m: Int) = all.filter { it.metric == m }
@@ -463,7 +477,7 @@ object RepProtocol {
             fun <T> night(l: List<Pair<LocalDateTime, T>>) = l.filter { it.first >= w.first && it.first <= w.second }.map { it.second }
             night(hr).let { if (it.size >= 120) put(d, Metric.RHR, percentile(it.map { x -> x.toDouble() }, .10)) }
             night(breath).let { if (it.size >= 6) put(d, Metric.RESP, it.average()) }
-            night(spo2).let { if (it.size >= 3) put(d, Metric.SPO2, it.average()) }
+            Oxygen.of(spo2, w.first, w.second).let { if (it.enough) put(d, Metric.SPO2, it.average); oxygen?.put(d, it) }
             night(temp).let { if (it.size >= 6) put(d, Metric.SKIN_TEMP, it.average()) }
         }
         naps.groupBy { it.day }.forEach { (d, l) -> put(d, Metric.NAP, l.sumOf { it.hours }) }

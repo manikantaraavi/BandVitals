@@ -52,6 +52,7 @@ class FairScoresTest {
     @Test fun loadAndTargets() {
         val quiet = past(*usual, Metric.TRIMP to 0.0); val g = Insights.effortTarget(quiet + (t to usual.toMap()), man, t, 60)!!; assertTrue(g.low >= 10 && g.high >= 20 && g.minutes > 0)
         val week = (1L..28L).associate { t.minusDays(it) to mapOf(Metric.TRIMP to if (it <= 7) 90.0 else 30.0) }; assertEquals(2.0, Insights.loadRatio(week, t)!!, 1e-9)
+        assertTrue(Insights.lyingStill(listOf(62.0, 66.0, 60.0), 55.0, 190.0)); assertFalse("a workout", Insights.lyingStill(listOf(118.0, 131.0, 96.0), 55.0, 190.0)); assertFalse(Insights.lyingStill(emptyList(), 55.0, 190.0))
         assertEquals(48.0, Insights.restFor(past(Metric.RHR to 48.0), t), 0.0); assertEquals(60.0, Insights.restFor(emptyMap(), t), 0.0)
         assertEquals("the dip counts in the average", 126.0, Findings.active(List(288) { if (it in 120..124) (if (it % 2 == 0) 150.0 else 90.0) else 60.0 }, 60.0, 180.0, 6.0).single().bpm, 1e-9)
     }
@@ -60,6 +61,9 @@ class FairScoresTest {
         val later = check.copy(band = mapOf(t to mapOf(Metric.RHR to 52.0))); assertEquals(52.0, later.merged().getValue(t)[Metric.RHR]!!, 0.0); assertEquals(30.0, later.merged().getValue(t)[Metric.HRV]!!, 0.0)
         assertEquals("typed in by hand still wins", 58.0, later.copy(manual = mapOf(t to mapOf(Metric.RHR to 58.0))).merged().getValue(t)[Metric.RHR]!!, 0.0)
         val none = PhoneDays(emptyMap(), emptyMap()); val full = night(7.0) + mapOf(Metric.RHR to 52.0, Metric.HRV to 60.0)
+        // An average from too few readings, saved by an older version, goes when the night is read again. A nap leaves it alone.
+        val air = Saved(band = mapOf(t to full + (Metric.SPO2 to 88.0))); assertFalse(Metric.SPO2 in air.with(mapOf(t to full - Metric.SPO2), PhoneDays(emptyMap(), emptyMap()), false).merged().getValue(t))
+        assertEquals(88.0, air.with(mapOf(t to mapOf(Metric.NAP to 1.0, Metric.STEPS to 900.0)), PhoneDays(emptyMap(), emptyMap()), false).merged().getValue(t).getValue(Metric.SPO2), 0.0)
         Saved(band = mapOf(t to full)).with(mapOf(t to mapOf(Metric.SLEEP to 1.0, Metric.BED to 14.0, Metric.WAKE to 15.0, Metric.RHR to 66.0)), none, false).merged().getValue(t).let { assertEquals(52.0, it[Metric.RHR]!!, 0.0); assertEquals(60.0, it[Metric.HRV]!!, 0.0); assertEquals(1.0, it[Metric.NAP]!!, 0.0) }
         Saved(band = mapOf(t to mapOf(Metric.SLEEP to 1.0, Metric.BED to 14.0, Metric.WAKE to 15.0))).with(mapOf(t to mapOf(Metric.NAP to 1.0, Metric.STEPS to 900.0)), none, false).merged().getValue(t).let { assertFalse(Metric.SLEEP in it); assertEquals(1.0, it[Metric.NAP]!!, 0.0) }
         // Hours corrected by hand that the recorded times can't hold.

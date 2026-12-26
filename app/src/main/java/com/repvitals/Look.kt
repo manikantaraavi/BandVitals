@@ -54,6 +54,12 @@ val Night = Skin(false, 0xFF070B13, 0xFF151C29, 0xFF0E141F, 0xFF04070C, 0xFF242C
     0xFFF2B872, 0xFF211505, 0xFFD99C55, 0xFFF2B872, 0xFFFF9A8F, 0xFF6B7280, 0xFF2A303A, 0xFF364052, 0xFF1A212D, listOf(0xFF4A66BF, 0xFF7F9CF0, 0xFFB9C9F7))
 val Dawn = Skin(true, 0xFFFCF9F4, 0xFFFFFFFF, 0xFFF7F3EC, 0xFFECE7DE, 0xFFDDD7CC, 0xFF171411, 0xFF3D3934, 0xFF615C55,
     0xFF0B5F5C, 0xFFFDFAF5, 0xFF084B49, 0xFFB9750F, 0xFFB3261E, 0xFFFFFFFF, 0xFFCFCAC1, 0xFFEAE5DC, 0xFFD3CCC0, listOf(0xFF2F469E, 0xFF5B78D6, 0xFF9AAEEA))
+/** The same two modes at sunset: plum and gold, and peach and wine. */
+val Dusk = Skin(false, 0xFF150A1B, 0xFF2A1634, 0xFF1E0F27, 0xFF0C0510, 0xFF43294F, 0xFFFBEFE6, 0xFFDCC9D6, 0xFFB8A3B9,
+    0xFFFFB35C, 0xFF2A1205, 0xFFE0944A, 0xFFFFB35C, 0xFFFF9A9A, 0xFF8A7390, 0xFF382541, 0xFF573A63, 0xFF241330, listOf(0xFF7461D0, 0xFFA595F2, 0xFFD3CBFA))
+val Peach = Skin(true, 0xFFFFF6F0, 0xFFFFFFFF, 0xFFFBEEE6, 0xFFF1DFD6, 0xFFE6CFC5, 0xFF2A1020, 0xFF4E3342, 0xFF71566A,
+    0xFF9C2F4A, 0xFFFFFAF6, 0xFF7D2139, 0xFFB0620A, 0xFFB3261E, 0xFFFFFFFF, 0xFFD8C2BA, 0xFFEEDCD3, 0xFFD9C2B8, listOf(0xFF4A3AA0, 0xFF7A68D0, 0xFFB3A6EA))
+enum class Colours(val word: String, val dark: Skin, val day: Skin) { CLASSIC("Classic", Night, Dawn), SUNSET("Sunset", Dusk, Peach); fun skin(light: Boolean) = if (light) day else dark }
 /** Changing this repaints everything that uses the colours below. */
 var skin by mutableStateOf(Night)
 
@@ -96,8 +102,8 @@ fun display(size: Int, color: Color = Ink, weight: Int = 400) = TextStyle(color 
 fun body(size: Int = 16, color: Color = Soft, weight: Int = 400) = TextStyle(color = color, fontFamily = BodyFace, fontWeight = FontWeight(weight), fontSize = size.sp, lineHeight = (size * 1.45).sp, fontFeatureSettings = "tnum")
 
 @Composable
-fun Look(light: Boolean = false, content: @Composable () -> Unit) {
-    val want = if (light) Dawn else Night
+fun Look(light: Boolean = false, colours: Colours = Colours.CLASSIC, content: @Composable () -> Unit) {
+    val want = colours.skin(light)
     if (skin !== want) skin = want
     val base = Typography()
     val colors = (if (light) lightColorScheme() else darkColorScheme()).copy(primary = Signal, onPrimary = SignalInk, background = Paper, surface = PanelTop, surfaceContainerHigh = PanelTop, onSurface = Ink, onBackground = Ink,

@@ -15,6 +15,8 @@ object Insights {
     fun apart(a: Double, b: Double) = ((a - b) % 24 + 36) % 24 - 12
     /** The middle bedtime. Values are first lined up round the most central one, so 11 pm and 1 am, or a day sleeper's hours, never look a day apart. */
     fun usualBed(v: List<Double>): Double { val c = v.sorted().minBy { x -> v.sumOf { abs(apart(it, x)) } }; return median(v.map { c + apart(it, c) }) }
+    /** A morning check is for lying still: after a workout the pulse would be saved as a resting one. */
+    fun lyingStill(bpm: List<Double>, rest: Double, max: Double) = bpm.isNotEmpty() && bpm.average() < rest + .25 * (max - rest)
     /** Your resting heart rate that day, else the middle of the 30 days before, else 60. */
     fun restFor(days: Days, d: LocalDate): Double = days[d]?.get(Metric.RHR) ?: values(days, Metric.RHR, d.minusDays(30), d.minusDays(1)).takeIf { it.size >= 3 }?.let(::median) ?: 60.0
     /** True once tonight's [bed] has gone by. After 4 am the next night is meant. */

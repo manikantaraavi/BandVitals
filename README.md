@@ -52,7 +52,7 @@ It needs Android 8 or newer. Android asks you to allow installs from your browse
 
 ## Updates
 
-In the app, open **Band > Update** and tap **Check for updates**. The app asks GitHub for the newest version, downloads it, checks its fingerprint and hands it to Android to install over the old one, keeping your data. The first time, Android asks you to allow installs from BandVitals. A daily check is there too, off until you switch it on. Every change to the code that passes the tests becomes a new release.
+In the app, open **Band > Update** and tap **Check for updates**. The app asks GitHub for the newest version, downloads it, checks its fingerprint and hands it to Android to install over the old one, keeping your data. The first time, Android asks you to allow installs from BandVitals. The app also checks by itself when you open it, every 6 hours at most, and a new version stays on Today until you install it. You can switch that off there. A new release is made when the number in [version.txt](version.txt) changes and the tests pass.
 
 ## Backup
 

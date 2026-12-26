@@ -536,6 +536,29 @@ fun StageBar(parts: List<Triple<String, Double, Color>>) {
     }
 }
 
+/** Blood oxygen from falling asleep to waking. Every dot is one reading; a line joins those close together. */
+@Composable
+fun OxygenChart(o: RepProtocol.Oxygen) {
+    val pts = o.points; val tone = Metric.SPO2.tone; val lo = minOf(90, pts.minOf { it.second } - 1); val grow by reveal(o.from)
+    var pick by remember(o) { mutableIntStateOf(pts.indexOf(o.lowest)) }; val p = pts[pick.coerceIn(pts.indices)]
+    val all = java.time.Duration.between(o.from, o.to).seconds.coerceAtLeast(1).toFloat(); fun part(t: java.time.LocalDateTime) = java.time.Duration.between(o.from, t).seconds / all
+    fun h(t: java.time.LocalDateTime) = clock(t.hour + t.minute / 60.0)
+    fun find(x: Float) = pts.indices.minBy { abs(part(pts[it].first) - x) }
+    Row(verticalAlignment = Alignment.Bottom) { Text("${p.second}%", Modifier.weight(1f), style = display(44)); Text(h(p.first), Modifier.padding(bottom = 6.dp), style = body(15, Muted)) }
+    Canvas(Modifier.fillMaxWidth().height(130.dp).semantics { contentDescription = "Blood oxygen through the night, ${pts.minOf { it.second }} to ${pts.maxOf { it.second }} percent" }
+        .pointerInput(o) { detectTapGestures { q -> pick = find(q.x / size.width) } }.pointerInput(o) { detectHorizontalDragGestures { c, _ -> pick = find(c.position.x / size.width) } }
+        .stepper("${h(p.first)}, ${p.second} percent") { pick = (pick + it).coerceIn(pts.indices) }) {
+        val pad = 8.dp.toPx(); fun y(v: Double) = pad + ((100 - v) / (100 - lo)).toFloat() * (size.height - 2 * pad)
+        fun at(q: Pair<java.time.LocalDateTime, Int>) = Offset(pad + part(q.first) * (size.width - 2 * pad), y(q.second.toDouble()))
+        dots(); val runs = mutableListOf<MutableList<Pair<java.time.LocalDateTime, Int>>>()
+        pts.forEach { q -> if (runs.isNotEmpty() && java.time.Duration.between(runs.last().last().first, q.first).toMinutes() <= 30) runs.last() += q else runs += mutableListOf(q) }
+        clipRect(right = size.width * grow) { runs.forEach { r -> if (r.size > 1) area(r.map(::at), tone) }; pts.forEach { drawCircle(tone.c, 2.dp.toPx(), at(it)) } }
+        if (o.enough) drawLine(Muted.copy(.7f), Offset(0f, y(o.average)), Offset(size.width, y(o.average)), 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx())))
+        at(p).let { c -> drawCircle(Paper, 7.dp.toPx(), c); drawCircle(tone.c, 5.dp.toPx(), c) }
+    }
+    Ends(h(o.from), h(o.to))
+}
+
 /** Heart rate through one day, every five minutes. Gaps mean no reading. */
 @Composable
 fun PulseChart(v: List<Double?>) {
