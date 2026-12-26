@@ -114,8 +114,8 @@ fun Look(light: Boolean = false, colours: Colours = Colours.CLASSIC, content: @C
 // ---- Words -------------------------------------------------------------------------------
 
 val DAY: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE d MMM")
-fun hm(h: Double): String { val m = Math.round(h * 60).toInt(); return if (m < 60) "$m min" else "${m / 60} h ${"%02d".format(m % 60)}" }
-fun clock(h: Double): String { val m = Math.floorMod(Math.round(h * 60).toInt(), 1440); return "%d:%02d %s".format((m / 60 + 11) % 12 + 1, m % 60, if (m < 720) "am" else "pm") }
+fun hm(h: Double): String { val m = Math.round(h * 60).toInt(); return if (m < 60) "$m min" else "${m / 60} h ${"%02d".format(java.util.Locale.US, m % 60)}" }
+fun clock(h: Double): String { val m = Math.floorMod(Math.round(h * 60).toInt(), 1440); return "%d:%02d %s".format(java.util.Locale.US, (m / 60 + 11) % 12 + 1, m % 60, if (m < 720) "am" else "pm") }
 fun steps(v: Double): String = "%,d".format(java.util.Locale.US, Math.round(v))
 fun Metric.show(v: Double) = when (this) {
     Metric.SLEEP, Metric.DEEP, Metric.REM, Metric.AWAKE -> hm(v)
@@ -272,12 +272,19 @@ fun Entry(label: String, value: String, wrong: String? = null, hint: String? = n
         supportingText = wrong?.takeIf { it.isNotEmpty() }?.let { { Text(it, style = body(13, Bad)) } }, textStyle = body(17, Ink, 500), shape = RoundedCornerShape(14.dp), keyboardOptions = KeyboardOptions(keyboardType = type),
         colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Sunk, unfocusedContainerColor = Sunk, errorContainerColor = Sunk, focusedBorderColor = Signal, unfocusedBorderColor = Rule, errorBorderColor = Bad, cursorColor = Signal))
 
+/** Digits of any script as 0 to 9, so a number typed on an Arabic or Hindi keyboard is understood. */
+fun plain(s: String) = s.map { if (it.isDigit()) '0' + Character.digit(it, 10) else if (it == '٫') '.' else it }.joinToString("")
+
+/** A typed number. "8,500" steps are eight and a half thousand, but "7,5" hours are seven and a half. */
+fun typed(s: String, m: Metric) = plain(s).trim().let { if (m.decimals == 0) it.replace(Regex("[.,](?=\\d{3}(\\D|$))"), "") else it }.replace(',', '.').toDoubleOrNull()
+
 /** A question that needs an answer before anything happens. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun Question(title: String, text: String, yes: String, no: String, cancel: () -> Unit, go: () -> Unit) = androidx.compose.ui.window.Dialog(cancel) {
     Column(Modifier.fillMaxWidth().machined(RoundedCornerShape(24.dp)).padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text(title, Modifier.semantics { heading() }, style = display(24, weight = 500)); Note(text)
-        Row(Modifier.padding(top = 6.dp), Arrangement.spacedBy(8.dp)) {
+        FlowRow(Modifier.padding(top = 6.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(8.dp)) {
             Box(Modifier.clip(CircleShape).background(Bad).heightIn(min = 52.dp).press(shade = false, corner = 26, click = go).padding(horizontal = 24.dp, vertical = 13.dp), Alignment.Center) { Text(yes, style = body(16, Paper, 600)) }
             QuietButton(no, click = cancel)
         }

@@ -98,6 +98,8 @@ private fun Screens(vm: MainViewModel) {
         Wall(one.c, two.c, Modifier.seenBy(wall))
         // Each tab keeps its place, and one fades into the next.
         val places = rememberSaveableStateHolder()
+        // After "Delete all data" the first page must not remember what you once typed into it.
+        LaunchedEffect(profile == null) { if (profile == null) tab = 0 else places.removeState(-1) }
         // A page inside the Band tab counts as a page of its own, so it starts at its top and the menu keeps its place.
         AnimatedContent(if (profile == null) -1 else if (tab == 4) 4 + 10 * ((vm.page?.ordinal ?: -1) + 1) else tab, transitionSpec = { fadeIn(tween(170, 40)) togetherWith fadeOut(tween(70)) }) { at -> val page = if (at < 0) at else at % 10; places.SaveableStateProvider(at) {
             val scroll = rememberScrollState()
@@ -180,12 +182,13 @@ private fun DayTitle(vm: MainViewModel, name: String?, extra: String? = null) {
 private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int) -> Unit) {
     val today = vm.today
     val date = vm.date
-    var editing by remember { mutableStateOf(false) }
+    var editing by rememberSaveable { mutableStateOf(false) }
     val days = vm.days; val day = days[date].orEmpty()
-    LaunchedEffect(editing) { scroll.scrollTo(0) }
     BackHandler(editing) { editing = false }
     var arranging by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(arranging) { scroll.scrollTo(0) }
+    // To the top when a form opens or closes, but not each time you come back to this tab.
+    var shown by rememberSaveable { mutableIntStateOf(0) }; val form = if (editing) 1 else if (arranging) 2 else 0
+    LaunchedEffect(form) { if (shown != form) { shown = form; scroll.scrollTo(0) } }
     BackHandler(arranging) { arranging = false }
     if (arranging) { ArrangeCards { arranging = false }; return }
     if (editing) {
@@ -195,7 +198,7 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
     val scores = remember(days, date, p) { (30L downTo 0L).map { date.minusDays(it) }.associateWith { Scoring.recovery(days, it, p.sleepNeedH) } }
     val recovery = scores[date]
     // Several readings leaning towards strain outrank a good score, so the page never says two things.
-    val st = if (recovery != null && Findings.together(days, date) != null) Status("Take it easier", "But several readings lean the wrong way together, so go easy.") else status(recovery?.value)
+    val st = if (recovery != null && recovery.value >= 34 && Insights.shortNight(day, p.sleepNeedH) && !vm.cut(date)) Status("Take it easier", "But you slept very little, so keep the day light.") else if (recovery != null && Findings.together(days, date) != null) Status("Take it easier", "But several readings lean the wrong way together, so go easy.") else status(recovery?.value)
     val sleep = Scoring.sleep(days, date, p.sleepNeedH); val effort = Scoring.effort(day)
     val target = Insights.effortTarget(days, p, date, recovery?.value)
 
@@ -229,7 +232,7 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
             var why by remember(date) { mutableStateOf(false) }
             Column {
                 Link(if (why) "Hide what counted" else "See what counted") { why = !why }
-                Unfold(why) { recovery.parts.forEach { Line(it.name, if (it.score >= 67) "Helping" else if (it.score >= 40) "Usual" else "Holding back", it.detail) } }
+                Unfold(why) { Scoring.points(recovery).forEach { (it, n) -> Line(it.name, (if (it.score >= 67) "Helping" else if (it.score >= 40) "Usual" else "Holding back") + if (n > 0) ", +$n" else if (n < 0) ", −${-n}" else "", it.detail) }; Note("A usual day scores 60. The numbers are the points each reading added or took away.", Muted) }
             }
         }
     }
@@ -277,7 +280,7 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
             val vitals = listOf(Metric.HRV, Metric.RHR, Metric.RESP, Metric.SPO2, Metric.SKIN_TEMP).filter { it in day }
             if (vitals.isNotEmpty()) Panel("Your body last night") {
                 var opened by rememberSaveable(date) { mutableStateOf<Metric?>(null) }
-                val known = vitals.mapNotNull { m -> Insights.usual(days, m, date)?.let { u -> m to (day.getValue(m).let { v -> if (v < u.start) "below" else if (v > u.endInclusive && m != Metric.SPO2) "above" else null }) } }
+                val known = vitals.mapNotNull { m -> Insights.usual(days, m, date)?.let { u -> m to (day.getValue(m).let { v -> Insights.side(m, v, u).let { if (it < 0) "below" else if (it > 0) "above" else null } }) } }
                 if (known.size >= 2) { val odd = known.filter { it.second != null }
                     Text(if (odd.isEmpty()) "All ${known.size} in your usual range" else "${known.size - odd.size} of ${known.size} in your usual range. " + odd.joinToString(", ") { (m, w) -> "${m.label.substringBefore(" (")} is $w" } + ".", style = body(17, Ink, 600)) }
                 vitals.forEach { m ->
@@ -285,8 +288,8 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
                     val part = recovery?.parts?.firstOrNull { it.name == when (m) { Metric.HRV -> "HRV"; Metric.RHR -> "Resting HR"; Metric.RESP -> "Breathing"; else -> "" } }
                     Reading(days, m, v, date, u, when {
                         u == null -> "Learning your usual"
-                        v > u.endInclusive && m != Metric.SPO2 -> "Above your usual"
-                        v < u.start -> "Below your usual"
+                        Insights.side(m, v, u) > 0 -> "Above your usual"
+                        Insights.side(m, v, u) < 0 -> "Below your usual"
                         else -> "In your usual range"
                     } + when { part == null -> ""; part.score >= 67 -> ", helping recovery"; part.score < 40 -> ", holding recovery back"; else -> "" }, opened == m) { opened = if (opened == m) null else m }
                 }
@@ -407,11 +410,12 @@ private fun shape(days: Days, p: Profile, date: LocalDate): List<Triple<String, 
     return all(date).map { (k, v) -> Triple(k, v, week.mapNotNull { it[k] }.takeIf { it.size >= 3 }?.average()?.toFloat()) }
 }
 
-/** Minutes today below zone 1 and in zones 1 to 5, from five-minute averages of the band's pulse, asleep time left out. */
-private fun zones(bins: List<Double?>, day: Map<Metric, Double>, rest: Double, p: Profile, date: LocalDate): List<Int> {
+/** Minutes today below zone 1 and in zones 1 to 5, from every reading of the band's pulse, asleep time left out. */
+private fun zones(beats: RepProtocol.Series, day: Map<Metric, Double>, rest: Double, p: Profile, date: LocalDate): List<Int> {
     val top = p.maxHr(date); val out = IntArray(6)
-    bins.forEachIndexed { i, v -> if (v != null && i / 12.0 >= (day[Metric.WAKE] ?: 0.0)) { val x = (v - rest) / (top - rest); out[if (x < .5) 0 else ((x - .4) * 10).toInt().coerceIn(1, 5)] += 5 } }
-    return out.toList()
+    val l = RepProtocol.slots(beats).filter { it.second in 25..240 }; val every = l.zipWithNext { a, b -> java.time.Duration.between(a.first, b.first).seconds }.minOrNull() ?: return out.toList()
+    l.forEach { (t, v) -> if (t.hour + t.minute / 60.0 >= (day[Metric.WAKE] ?: 0.0)) out[zoneOf(v.toDouble(), rest, top)] += every.toInt() }
+    return out.map { Math.round(it / 60.0).toInt() }
 }
 
 /** Sleep, effort and steps side by side, or as a list when the phone's text is large. */
@@ -419,10 +423,11 @@ private fun zones(bins: List<Double?>, day: Map<Metric, Double>, rest: Double, p
 private fun DayFigures(vm: MainViewModel, p: Profile, date: LocalDate, day: Map<Metric, Double>, sleep: Score?, effort: Score?, target: Insights.Target?, open: (Int) -> Unit) {
     val now = date == LocalDate.now(); val total = day[Metric.STEPS]
     val slept = day[Metric.SLEEP]?.let { val n = day[Metric.NAP] ?: 0.0; hm(it + n) + " of " + hm(p.sleepNeedH) + if (n > 0) ", with a ${hm(n)} nap" else "" } ?: "No data"
-    val worked = when { effort == null -> "No data"; Metric.TRIMP !in day -> "From steps"; effort.value >= 67 -> "Hard"; effort.value >= 34 -> "Moderate"; else -> "Light" } + if (now && target != null) ", target ${target.low} to ${target.high}" else ""
+    val worked = when { effort == null -> "No data"; Metric.TRIMP !in day -> "From steps"; effort.value >= 67 -> "Hard"; effort.value >= 34 -> "Moderate"; else -> "Light" } + if (now && target != null) (if (target.low <= 0) ", keep it under ${target.high}" else ", target ${target.low} to ${target.high}") else ""
     val walked = stepsLine(vm, date, total)
     fun go(i: Int): (() -> Unit)? = if (now) ({ open(i) }) else null
-    if (LocalDensity.current.fontScale > 1.25f) Column {
+    // Three beside each other need room: large letters or a narrow phone get a list.
+    if (LocalDensity.current.fontScale * 400 / androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp > 1.25f) Column {
         Level("Sleep", slept, sleep?.value?.toString(), go(1)); Level("Effort", worked, effort?.value?.toString(), go(2)); Level("Steps", walked, total?.let(::steps), go(2))
     } else Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(16.dp)) {
         Gauge("Sleep", sleep?.value?.toString(), slept, sleep?.value?.div(100f), Tone.NIGHT, Modifier.weight(1f), go(1))
@@ -447,7 +452,7 @@ private fun stepsLine(vm: MainViewModel, date: LocalDate, total: Double?): Strin
 @Composable
 private fun NoteCard(vm: MainViewModel) {
     // Wait for syncing to settle, so the model writes once about complete readings.
-    LaunchedEffect(vm.days, vm.syncing, vm.repStep) { if (!vm.syncing && vm.repStep == null) vm.refreshNote() }
+    LaunchedEffect(vm.days, vm.syncing, vm.repStep, vm.dayLog.data.feel, vm.journal.days, Goals.steps) { if (!vm.syncing && vm.repStep == null) vm.refreshNote() }
     val (text, ai) = vm.note ?: return
     Section(Coach.slot().title, if (ai) "Written by AI on this phone" else null) {
         Text(text, style = body(18, Ink))
@@ -477,15 +482,15 @@ private fun PhoneStepsButton(vm: MainViewModel) {
 @Composable
 private fun ManualForm(date: LocalDate, manual: Map<Metric, Double>, current: Map<Metric, Double>, close: () -> Unit, save: (Map<Metric, Double>) -> Unit) {
     val fields = Metric.entries.filter { it.manual }
-    val text = remember { mutableStateMapOf<Metric, String>().apply { manual.forEach { (m, v) -> put(m, v.f(m.decimals)) } } }
-    fun bad(m: Metric) = text[m].orEmpty().let { t -> t.isNotBlank() && t.replace(',', '.').toDoubleOrNull()?.let { it in m.min..m.max } != true }
+    val text = rememberSaveable(saver = androidx.compose.runtime.saveable.mapSaver({ t -> t.toMap().mapKeys { it.key.name } }, { o -> mutableStateMapOf<Metric, String>().apply { o.forEach { (k, v) -> put(Metric.valueOf(k), v as String) } } })) { mutableStateMapOf<Metric, String>().apply { manual.forEach { (m, v) -> put(m, v.f(m.decimals)) } } }
+    fun bad(m: Metric) = text[m].orEmpty().let { t -> t.isNotBlank() && typed(t, m)?.let { it in m.min..m.max } != true }
     Title("Readings for ${date.format(DAY)}")
     Note("Blank fields use the band's data.")
     fields.forEach { m ->
         Entry(m.label + if (m.unit.isEmpty()) "" else " (${m.unit})", text[m].orEmpty(), if (bad(m)) "Enter ${m.min.f(0)} to ${m.max.f(0)}" else null, current[m]?.f(m.decimals)) { text[m] = it }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        MainButton("Save", enabled = fields.none { bad(it) }) { save(fields.mapNotNull { m -> text[m]?.replace(',', '.')?.toDoubleOrNull()?.let { m to it } }.toMap()) }
+        MainButton("Save", enabled = fields.none { bad(it) }) { save(fields.mapNotNull { m -> (if (text[m] != null && text[m] == manual[m]?.f(m.decimals)) manual[m] else text[m]?.let { typed(it, m) })?.let { m to it } }.toMap()) }
         QuietButton("Cancel", click = close)
     }
 }
@@ -532,6 +537,7 @@ private fun SleepScreen(vm: MainViewModel, p: Profile) {
     if (days[date]?.containsKey(Metric.SLEEP) != true) {
         Panel { Note(if (date == now) "No sleep read for last night yet. Read the band, or step back a day." else "No sleep was recorded for this night.") }
         NapCard(vm, date, nap)
+        if (date == now) AlarmPanel(usual = null) { vm.message = it }
         return
     }
     val day = days.getValue(date); val score = Scoring.sleep(days, date, p.sleepNeedH)
@@ -548,8 +554,7 @@ private fun SleepScreen(vm: MainViewModel, p: Profile) {
         Line("Sleep score", score?.value?.toString() ?: "–", if (vm.saved.sleepIsEstimate(date)) "Estimated from your overnight breathing: the band's full sleep record wasn't available" else null)
         score?.parts?.forEach { Line(it.name, "${it.impact.f(0)} of ${it.of}", it.detail) }
         score?.note?.let { Note("${it.replaceFirstChar(Char::uppercase)} for this night, so the score is less exact.", Muted) }
-        val woke = day[Metric.WAKE]?.let { (it * 12).toInt() }
-        if (woke != null && slept < p.sleepNeedH - 2 && vm.pulse[date]?.let { b -> Findings.gaps(b, date < now).any { it.first in woke - 1..woke + 3 && it.last - it.first >= 12 } } == true)
+        if (vm.cut(date))
             Note("The band had no pulse right after this. If you took it off or it came loose, you may have slept longer than shown.")
     }
     val stages = buildList {
@@ -562,6 +567,11 @@ private fun SleepScreen(vm: MainViewModel, p: Profile) {
     if (stages.size > 1) Panel("Sleep stages") { StageBar(stages); stages.forEach { (n, v, c) -> Line(n, hm(v), if (n == "Awake") null else "${(100 * v / slept).f(0)}% of your sleep", c) }; Note("The band estimates these. Wrist trackers often miss short times awake.", Muted) }
     else day[Metric.AWAKE]?.let { Section("In bed") { Line(Metric.AWAKE.label, hm(it)) } }
     if (days.count { (d, v) -> d > date.minusDays(14) && d <= date && Metric.DEEP in v && Metric.REM in v && Metric.SLEEP in v } >= 2) Panel("What your nights were made of") { StageNights(days, date, p.sleepNeedH); Note("Dashed line: your need of ${hm(p.sleepNeedH)}. Tap a night to read it.", Muted) }
+    val from = day[Metric.BED]; val to = day[Metric.WAKE]
+    if (from != null && to != null && to > from) { val a = (from * 12).toInt(); val v = (a until (to * 12).toInt()).map { i -> if (i < 0) vm.pulse[date.minusDays(1)]?.getOrNull(288 + i) else vm.pulse[date]?.getOrNull(i) }
+        if (v.count { it != null } >= 24) Panel("Your pulse through the night") { NightPulse(a / 12.0, v)
+            Insights.usual(days, Metric.RHR, date)?.let { u -> day[Metric.RHR]?.let { Line("Resting heart rate", Metric.RHR.show(it), "Usual ${Metric.RHR.show(u.start)} to ${Metric.RHR.show(u.endInclusive)}") } }
+            Note("Five minutes at a time. A pulse that settles early often follows a calm evening. A late meal, alcohol or a hard workout can keep it up.", Muted) } }
     vm.extras.nights[date]?.let { n ->
         if (n.stages.size > 1) Panel("Your night, step by step") {
             NightSteps(n.stages)
@@ -610,7 +620,7 @@ internal fun OxygenCard(o: RepProtocol.Oxygen, last: Boolean) = Panel("Blood oxy
 @Composable
 private fun NapCard(vm: MainViewModel, date: LocalDate, counted: Double?) {
     val taken = vm.naps.filter { it.start.toLocalDate() == date || it.day == date }; val own = vm.saved.manual[date]?.get(Metric.NAP)
-    var editing by remember(date) { mutableStateOf(false) }
+    var editing by rememberSaveable(date) { mutableStateOf(false) }
     fun h(t: java.time.LocalDateTime) = clock(t.hour + t.minute / 60.0)
     Panel("Naps") {
         val sure = own != null || taken.filter { it.day == date }.let { l -> l.isEmpty() || l.all { it.exact } || (counted ?: 0.0) > l.sumOf { it.hours } + .05 }
@@ -620,7 +630,7 @@ private fun NapCard(vm: MainViewModel, date: LocalDate, counted: Double?) {
         if (own == null && counted != null && counted > taken.filter { it.day == date }.sumOf { it.hours } + .05) Note("The longer time was shared by NoiseFit.", Muted)
         if (!editing) Link(if (counted == null) "Add a nap" else "Correct the nap time") { editing = true }
         else {
-            var hrs by remember { mutableStateOf("") }; var min by remember { mutableStateOf("") }
+            var hrs by rememberSaveable { mutableStateOf("") }; var min by rememberSaveable { mutableStateOf("") }
             val total = (if (hrs.isBlank()) 0 else hrs.trim().toIntOrNull() ?: -999) * 60 + (if (min.isBlank()) 0 else min.trim().toIntOrNull()?.takeIf { it in 0..599 } ?: -999)
             Note("How long did you nap in all? Naps from 6 pm on belong to the next day.")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -643,7 +653,7 @@ private fun ActivityScreen(vm: MainViewModel, p: Profile) {
     Panel {
         Text((if (today == now) "Effort so far" else "Effort that day") + if (effort != null && Metric.TRIMP !in day) ", from steps" else "", style = body(16, Muted, 500))
         Figure(effort?.value?.toString() ?: "–", 84)
-        Note(target?.let { if (today != now) "The target was ${it.low} to ${it.high}." else "Today's target is ${it.low} to ${it.high}" + if (it.minutes > 0) ", about ${it.minutes} min near ${it.bpm} bpm." else ". You've reached it." } ?: "A daily target appears after 14 days of heart-rate load.")
+        Note(target?.let { if (it.low <= 0) "A light day suits you: up to ${it.high}." else if (today != now) "The target was ${it.low} to ${it.high}." else "Today's target is ${it.low} to ${it.high}" + if (it.minutes > 0) ", about ${it.minutes} min near ${it.bpm} bpm." else ". You've reached it." } ?: "A daily target appears after 14 days of heart-rate load.")
         Scale(effort?.value, Tone.MOVE, (1L..30L).mapNotNull { Scoring.effort(days[today.minusDays(it)].orEmpty())?.value }, target?.let { it.low..maxOf(it.high, it.low + 2) }, "Effort ${effort?.value ?: "not available"} out of 100")
         if (target != null) Note("Striped: the day's target. Thin marks: the 30 days before.", Muted)
         Insights.loadRatio(days, today)?.let { Line(if (today == now) "This week's load" else "Load in the week before", if (it < .8) "Lighter" else if (it <= 1.3) "Steady" else "Rising fast", "${it.f(1)}× your last four weeks") }
@@ -653,7 +663,9 @@ private fun ActivityScreen(vm: MainViewModel, p: Profile) {
         val busy = Findings.active(v, Insights.restFor(days, d), p.maxHr(d), days[d]?.get(Metric.WAKE)).sortedByDescending { it.minutes }.take(3).sortedBy { it.from }
         busy.forEach { Workout(vm, "Raised from ${clock(it.from / 12.0)}", "${it.minutes} min", "Average ${it.bpm.f(0)} bpm", d.atStartOfDay().plusMinutes(it.from * 5L), it.minutes, d > now.minusDays(29)) }
         if (busy.isNotEmpty()) Note("Found by itself and already part of your effort. Exercise, heat, stress or a motorbike ride can all raise it. \"Not a workout\" takes it out of your effort.", Muted) } } }
-    vm.pulse[today]?.let { v -> zones(v, day, Insights.restFor(days, today), p, today).takeIf { it.sum() >= 30 }?.let { z -> Panel(if (today == now) "Time in each zone, today" else "Time in each zone") { ZoneBars(z); Note("From five-minute averages after waking, so short bursts may not show.", Muted) } } }
+    Insights.activeWeek(vm.pulse, days, p, today)?.let { n -> Panel("Active minutes, 7 days") { Figure("$n", 64); Scale((n * 100 / 300).coerceAtMost(100), Tone.HEART, emptyList(), 50..100, "$n active minutes in 7 days. The advice is 150 to 300.")
+        Note("The World Health Organization advises 150 to 300 a week. Minutes with a clearly raised pulse count once, and hard ones twice. Heat, stress or a motorbike ride can raise it too.", Muted) } }
+    vm.extras.beats[today]?.let { v -> zones(v, day, Insights.restFor(days, today), p, today).takeIf { it.sum() >= 30 }?.let { z -> Panel(if (today == now) "Time in each zone, today" else "Time in each zone") { ZoneBars(z); Note("Every reading after waking counts. The zones follow your own resting and highest pulse.", Muted) } } }
     vm.extras.energy[today]?.let { e -> Panel("Body energy") { DayLine("Body energy", e, Tone.RECOVERY)
         Line("Highest", "${e.maxOf { it.second }}", e.maxBy { it.second }.first.let { clock(it.hour + it.minute / 60.0) }); Line("Lowest", "${e.minOf { it.second }}", e.minBy { it.second }.first.let { clock(it.hour + it.minute / 60.0) })
         Note("The band's own number, up to 100. It looks like its energy estimate, but how it's worked out isn't published. It isn't part of your scores.", Muted) } }
@@ -689,11 +701,11 @@ private fun LivePanel(vm: MainViewModel, p: Profile) {
             Figure(bpm?.let { "$it bpm" } ?: "–", 64)
             val rest = Insights.restFor(vm.days, LocalDate.now())
             if (vm.repLive) Note(vm.pulseWords, Muted)
-            if (bpm != null && !stuck) Note(((bpm - rest) / (p.maxHr(LocalDate.now()) - rest)).let { x -> when { x < .5 -> "Easy, below zone 1"; x < .6 -> "Zone 1, warm-up"; x < .7 -> "Zone 2, steady"; x < .8 -> "Zone 3, moderate"; x < .9 -> "Zone 4, hard"; else -> "Zone 5, very hard" } })
+            if (bpm != null && !stuck) Note(zoneOf(bpm.toDouble(), rest, p.maxHr(LocalDate.now())).let { if (it == 0) "Easy, below zone 1" else ZONES[it] })
             if (!stuck) LiveTrace(vm.trace)
         }
         if (live.running) {
-            Line("Time", "%d:%02d".format(live.seconds / 60, live.seconds % 60), "Keeps going with the screen off")
+            Line("Time", "%d:%02d".format(java.util.Locale.US, live.seconds / 60, live.seconds % 60), "Keeps going with the screen off")
             MainButton("Stop") { vm.stopLive() }
         } else if (live.samples.isNotEmpty()) {
             val v = live.samples.map { it.second }
@@ -769,7 +781,7 @@ private fun TrendsScreen(vm: MainViewModel, p: Profile) {
     else {
         val s = usable.firstOrNull { it.name == chosen } ?: usable.first()
         Pills(usable, s, { it.name }) { chosen = it.name }
-        Panel(s.name) { TrendChart(s.name, s.tone, points.getValue(s.name), from, today, s.metric?.takeIf { it != Metric.STEPS && it != Metric.SLEEP }?.let { Insights.usual(days, it, today) }, s.show) }
+        Panel(s.name) { TrendChart(s.name, s.tone, points.getValue(s.name), from, today, s.metric?.takeIf { it != Metric.STEPS && it != Metric.SLEEP }?.let { Insights.usual(days, it, today) }, s.show, grows = s.name == "Effort" || s.metric == Metric.STEPS) }
     }
     BodyAgeCard(vm, p, today)
     val week = Insights.week(days, today)
@@ -855,6 +867,9 @@ private fun BandMenu(vm: MainViewModel, p: Profile) {
             Text("${b.percent}%", style = display(64, if (b.percent <= 20 && b.charge != 1) Bad else Ink))
             Column { DaysLeft(vm, b); vm.batteryAt?.let { Note("Read ${ago(it)}", Muted) } } } }
         MainButton(if (vm.repStep == null) "Read my band" else "Working…", enabled = vm.repStep == null) { withPermission { vm.syncBand() } }
+        var other by remember { mutableStateOf(false) }
+        if (vm.saved.bandAddress != null && vm.repStep == null) Link("I have a new band") { other = true }
+        if (other) Question("Connect a new band?", "The app only reads the band it knows. Keep the new one close and other Noise REP bands away. Your saved days stay.", "Connect", "Cancel", { other = false }) { other = false; withPermission { vm.useNewBand() } }
         vm.repStep?.let { Syncing(it, vm.repProgress) }
         vm.repReport?.let { r -> Line("Steps today", r.stepsToday?.toString() ?: "Not sent"); Line("Readings received", "${r.received.values.sumOf { it.size }}", r.received.values.flatten().distinct().mapNotNull { REP_NAMES[it] }.joinToString()) }
         if (vm.battery == null) Note("If it isn't found, put it on its powered dock until the light flashes blue. Don't unpair it: that erases the band.", Muted)
@@ -1009,7 +1024,11 @@ private fun BackupCard(vm: MainViewModel) {
             QuietButton("Restore") { open.launch(ANY_FILE) }
         }
         BackupPassword(vm)
-        if (b.undo) Link("Undo the last restore") { vm.undoRestore() }
+        val table = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { it?.let(vm::saveTable) }
+        if (vm.days.isNotEmpty()) { Link("Save my days for a spreadsheet") { table.launch("bandvitals-days.csv") }; Note("Anyone who gets that file can read it. It can't be used to restore.", Muted) }
+        var asking by remember { mutableStateOf(false) }
+        if (b.undo) Link("Undo the last restore") { asking = true }
+        if (asking) Question("Go back to before the restore?", "The readings from before your last restore come back. What is in the app now is kept, so you can switch back here.", "Go back", "Cancel", { asking = false }) { asking = false; vm.undoRestore() }
     }
 }
 
@@ -1025,18 +1044,18 @@ private fun ProfileForm(old: Profile?, save: (Profile) -> Unit) {
     var height by rememberSaveable { mutableStateOf(old?.heightCm?.f(0) ?: "") }
     var weight by rememberSaveable { mutableStateOf(old?.weightKg?.f(1) ?: "") }
     var need by rememberSaveable { mutableStateOf((old?.sleepNeedH ?: 8.0).f(1)) }
-    val b = runCatching { LocalDate.parse(birth.trim(), BIRTH) }.getOrNull()?.takeIf { it < LocalDate.now().minusYears(10) && it.year > 1905 }
-    fun num(t: String, lo: Double, hi: Double) = t.replace(',', '.').toDoubleOrNull()?.takeIf { it in lo..hi }
-    val h = num(height, 100.0, 250.0); val w = num(weight, 25.0, 300.0); val n = num(need, 5.0, 12.0)
+    val b = runCatching { LocalDate.parse(plain(birth).trim().replace('.', '/').replace('-', '/'), BIRTH) }.getOrNull()?.takeIf { it < LocalDate.now().minusYears(10) && it.year > 1905 }
+    fun num(t: String, lo: Double, hi: Double) = plain(t).replace(',', '.').toDoubleOrNull()?.takeIf { it in lo..hi }
+    val h = num(height, 100.0, 250.0); val w = num(weight, 25.0, 300.0); val n = if (old != null && need == old.sleepNeedH.f(1)) old.sleepNeedH else num(need, 5.0, 12.0)
     Section("About you") {
-        Field("Birth date (DD/MM/YYYY)", birth, b == null, KeyboardType.Text) { birth = it }
+        Field("Birth date (DD/MM/YYYY)", birth, if (b == null) "Enter it like 25/12/1990. You need to be at least 10" else null, KeyboardType.Text) { birth = it }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Pills(listOf(true, false), male, { if (it) "Male" else "Female" }) { male = it }
         }
         Note("Sex is used only to pick the right reference tables.")
-        Field("Height (cm)", height, h == null) { height = it }
-        Field("Weight (kg)", weight, w == null) { weight = it }
-        Field("Sleep you need (hours)", need, n == null) { need = it }
+        Field("Height (cm)", height, if (h == null) "Enter 100 to 250" else null) { height = it }
+        Field("Weight (kg)", weight, if (w == null) "Enter 25 to 300" else null) { weight = it }
+        Field("Sleep you need (hours)", need, if (n == null) "Enter 5 to 12" else null) { need = it }
         MainButton("Save", enabled = b != null && male != null && h != null && w != null && n != null) { save(Profile(b!!, male!!, h!!, w!!, n!!)) }
     }
 }
@@ -1044,5 +1063,5 @@ private fun ProfileForm(old: Profile?, save: (Profile) -> Unit) {
 private val BIRTH = DateTimeFormatter.ofPattern("d/M/yyyy")
 
 @Composable
-private fun Field(label: String, value: String, bad: Boolean, type: KeyboardType = KeyboardType.Decimal, change: (String) -> Unit) =
-    Entry(label, value, if (bad && value.isNotEmpty()) "" else null, type = type, change = change)
+private fun Field(label: String, value: String, wrong: String?, type: KeyboardType = KeyboardType.Decimal, change: (String) -> Unit) =
+    Entry(label, value, wrong?.takeIf { value.isNotEmpty() }, type = type, change = change)

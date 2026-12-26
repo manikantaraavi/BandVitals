@@ -171,6 +171,7 @@ internal fun GymPanel(vm: MainViewModel, p: Profile) {
             bpm > calm -> "Pulse $bpm, waiting for $calm" + (g.top?.takeIf { it > bpm }?.let { ". Down ${it - bpm} from the top" } ?: "") + "."
             else -> "Pulse $bpm, already calm. Your rest is ${Gym.time(g.rest.toLong())}." })
         else if (bpm == null) Note("Waiting for a pulse. Sets and rests work without it.")
+        if (!vm.notificationsAllowed) Note("Notifications are off, so your phone buzzes when your rest is over but shows nothing.", Muted)
         MainButton(if (g.restFrom == null) "Set done" else "Start next set") { vm.gymSet() }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             QuietButton("Next exercise", g.exercises.last() > 0) { vm.gymNext() }

@@ -251,7 +251,7 @@ fun Fader(m: Metric, v: Double, usual: ClosedFloatingPointRange<Double>?, status
             fun x(q: Double) = inset + ((q - mid) / (half * 2.4) + 1).toFloat().coerceIn(0f, 2f) / 2 * (size.width - 2 * inset)
             drawRoundRect(Sunk, Offset(0f, y - h / 2), Size(size.width, h), CornerRadius(h / 2)); drawRoundRect(Rule, Offset(0f, y - h / 2), Size(size.width, h), CornerRadius(h / 2), Stroke(1.dp.toPx()))
             drawRoundRect(Brush.horizontalGradient(listOf(m.tone.deep, m.tone.c.copy(.8f), m.tone.deep), x(usual.start), x(usual.endInclusive)), Offset(x(usual.start), y - h / 2), Size(x(usual.endInclusive) - x(usual.start), h), CornerRadius(h / 2))
-            cap(x(v), y, if (v < usual.start || v > usual.endInclusive && m != Metric.SPO2) Amber else Ink)
+            cap(x(v), y, if (Insights.side(m, v, usual) != 0) Amber else Ink)
         }
         Text(status, style = body(14, Muted))
     }
@@ -352,11 +352,38 @@ fun StageNights(days: Days, to: LocalDate, need: Double) {
     Ends(day(dates.first()), day(dates.last()))
 }
 
+/** Shares of the way from your resting to your highest pulse. By sports science 40 to 60% is moderate and 60% already vigorous. */
+val ZONES = listOf("Easy", "Zone 1, moderate", "Zone 2, vigorous", "Zone 3, hard", "Zone 4, very hard", "Zone 5, near your top")
+/** 0 below zone 1, then 1 to 5. */
+fun zoneOf(bpm: Double, rest: Double, top: Double): Int { val x = (bpm - rest) / (top - rest) + 1e-9; return if (x < .5) 0 else ((x - .4) * 10).toInt().coerceIn(1, 5) }
+
+/** The pulse while asleep, five minutes at a time. A gap stays a gap. [from] is hours after midnight, negative before. */
+@Composable
+fun NightPulse(from: Double, v: List<Double?>) {
+    val known = v.indices.filter { v[it] != null }; val low = known.minBy { v[it]!! }; var pick by remember(v) { mutableIntStateOf(low) }; val grow by reveal(v)
+    val lo = v[low]!! - 3; val hi = known.maxOf { v[it]!! } + 3; val end = (v.size - 1).coerceAtLeast(1).toFloat()
+    fun near(x: Float) = (x * end).toInt().coerceIn(v.indices).let { i -> known.minBy { abs(it - i) } }
+    fun at(i: Int) = clock(from + i / 12.0)
+    Row(verticalAlignment = Alignment.Bottom) { Text("${v[pick]!!.f(0)} bpm", Modifier.weight(1f), style = display(44)); Text(if (pick == low) "Lowest, ${at(pick)}" else at(pick), Modifier.padding(bottom = 6.dp), style = body(15, Muted)) }
+    Canvas(Modifier.fillMaxWidth().height(150.dp).semantics { contentDescription = "Heart rate while asleep, lowest ${v[low]!!.f(0)} beats per minute at ${at(low)}" }
+        .pointerInput(v) { detectTapGestures { o -> pick = near(o.x / size.width) } }
+        .pointerInput(v) { detectHorizontalDragGestures { c, _ -> pick = near(c.position.x / size.width) } }
+        .stepper("${at(pick)}, ${v[pick]!!.f(0)} beats per minute") { pick = known[(known.indexOf(pick) + 3 * it).coerceIn(known.indices)] }) {
+        val e = 8.dp.toPx(); fun p(i: Int) = Offset(e + (size.width - 2 * e) * i / end, e + ((hi - v[i]!!) / (hi - lo)).toFloat() * (size.height - 2 * e))
+        dots()
+        val runs = mutableListOf<MutableList<Int>>(); known.forEach { i -> if (runs.isNotEmpty() && i - runs.last().last() <= 2) runs.last() += i else runs += mutableListOf(i) }
+        clipRect(right = size.width * grow) { runs.forEach { r -> if (r.size == 1) drawCircle(Tone.NIGHT.c, 2.dp.toPx(), p(r[0])) else area(r.map(::p), Tone.NIGHT) } }
+        if (pick != low) drawCircle(Tone.NIGHT.c, 4.dp.toPx(), p(low), style = Stroke(2.dp.toPx()))
+        p(pick).let { c -> drawCircle(Paper, 7.dp.toPx(), c); drawCircle(Tone.NIGHT.c, 5.dp.toPx(), c) }
+    }
+    Ends(clock(from), clock(from + v.size / 12.0))
+}
+
 /** Time in each heart-rate zone, longest bar first to read against the rest. */
 @Composable
 fun ZoneBars(minutes: List<Int>) {
     val grow by reveal(Unit); val most = minutes.max().coerceAtLeast(1)
-    listOf("Easy", "Zone 1, warm-up", "Zone 2, steady", "Zone 3, moderate", "Zone 4, hard", "Zone 5, very hard").zip(minutes).forEachIndexed { i, (name, m) ->
+    ZONES.zip(minutes).forEachIndexed { i, (name, m) ->
         Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row { Text(name, Modifier.weight(1f), style = body(15, if (m > 0) Ink else Muted)); Text(if (m == 0) "–" else hm(m / 60.0), style = body(15, Ink, 600)) }
             Canvas(Modifier.fillMaxWidth().height(10.dp)) {
@@ -403,7 +430,7 @@ fun WeekFaders(week: List<Pair<LocalDate, Int?>>, selected: LocalDate, tone: Ton
 /** One line, one axis. A missing day leaves a gap. Drag, or use the arrow keys, to read any day; the hatched band is your usual range.
  *  [inPlace] is for a chart opened under its own figure: the value rides above the cursor instead of repeating the big number. */
 @Composable
-fun TrendChart(name: String, tone: Tone, pts: List<Pair<LocalDate, Double>>, from: LocalDate, to: LocalDate, usual: ClosedFloatingPointRange<Double>?, show: (Double) -> String, inPlace: Boolean = false) {
+fun TrendChart(name: String, tone: Tone, pts: List<Pair<LocalDate, Double>>, from: LocalDate, to: LocalDate, usual: ClosedFloatingPointRange<Double>?, show: (Double) -> String, inPlace: Boolean = false, grows: Boolean = false) {
     var picked by remember(pts) { mutableIntStateOf(pts.lastIndex) }
     val grow by reveal(name to from)
     val sel = pts[picked.coerceIn(pts.indices)]
@@ -440,7 +467,9 @@ fun TrendChart(name: String, tone: Tone, pts: List<Pair<LocalDate, Double>>, fro
         drawCircle(tone.c.copy(.25f), 11.dp.toPx(), c); drawCircle(Paper, 7.dp.toPx(), c); drawCircle(tone.c, 5.dp.toPx(), c)
     }
     Ends(from.format(DAY), day(to))
-    Row(Modifier.fillMaxWidth()) { listOf("Low" to pts.minOf { it.second }, "Average" to pts.map { it.second }.average(), "High" to pts.maxOf { it.second }).forEach { (k, v) -> Column(Modifier.weight(1f)) { Text(k, style = body(14, Muted)); Text(show(v), style = body(16, Ink, 600)) } } }
+    // Steps and effort still grow today, so an unfinished day would pull the average down.
+    val whole = if (grows && pts.size > 1 && pts.last().first == LocalDate.now()) pts.dropLast(1) else pts
+    Row(Modifier.fillMaxWidth()) { listOf("Low" to whole.minOf { it.second }, "Average" to whole.map { it.second }.average(), "High" to whole.maxOf { it.second }).forEach { (k, v) -> Column(Modifier.weight(1f)) { Text(k, style = body(14, Muted)); Text(show(v), style = body(16, Ink, 600)) } } }
     if (usual != null) Note("Striped band: your usual range", Muted)
 }
 
@@ -622,8 +651,10 @@ fun DayStrap(date: LocalDate, before: List<Double?>?, today: List<Double?>?, bed
     fun hour(i: Int) = i / 12.0 - 6
     fun near(x: Float) = (x * n).toInt().coerceIn(0, n - 1).let { i -> known.minBy { abs(it - i) }.takeIf { abs(it - i) <= 2 } ?: i }
     val lowest = known.minBy { v[it]!! }
+    fun said(i: Int?) = if (i != null) "${clock(hour(i))}, " + (v[i]?.let { "${it.f(0)} bpm" } ?: "no reading") else (if (bed != null && wake != null) "Blue is your sleep, ${clock(bed)} to ${clock(wake)}. " else "") + "Lowest ${v[lowest]!!.f(0)} bpm at ${clock(hour(lowest))}."
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Canvas(Modifier.fillMaxWidth().height(132.dp).semantics { contentDescription = "Your heart rate since 6 pm, ${known.minOf { v[it]!! }.f(0)} to ${known.maxOf { v[it]!! }.f(0)} beats per minute" }
+            .stepper(said(pick)) { s -> pick = pick?.let { p -> known[(known.indexOfLast { k -> k <= p } + 6 * s).coerceIn(known.indices)] } ?: lowest }
             .pointerInput(v, n) { detectTapGestures { o -> pick = near(o.x / size.width) } }
             .pointerInput(v, n) { detectHorizontalDragGestures { c, _ -> pick = near(c.position.x / size.width) } }) {
             val shape = round(0f, 0f, size.width, size.height, 14.dp.toPx()); val step = size.width / n
@@ -643,6 +674,6 @@ fun DayStrap(date: LocalDate, before: List<Double?>?, today: List<Double?>?, bed
         }
         Ends("6 pm", clock(hour(n / 2)), if (nowAt == null) "12 am" else if (n - nowAt < 8) "Now" else clock(hour(n)))
         val i = pick
-        Text(if (i != null) "${clock(hour(i))}, " + (v[i]?.let { "${it.f(0)} bpm" } ?: "no reading") else (if (bed != null && wake != null) "Blue is your sleep, ${clock(bed)} to ${clock(wake)}. " else "") + "Lowest ${v[lowest]!!.f(0)} bpm at ${clock(hour(lowest))}.", style = body(15, if (i != null) Ink else Soft, if (i != null) 600 else 400))
+        Text(said(i), style = body(15, if (i != null) Ink else Soft, if (i != null) 600 else 400))
     }
 }

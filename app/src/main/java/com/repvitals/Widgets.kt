@@ -41,7 +41,7 @@ abstract class FaceWidget(private val face: Face) : AppWidgetProvider() {
 class Glance(val days: Days, val profile: Profile?, val today: LocalDate, val fromPhone: Double, val pulse: List<Double?>, val pulseAt: String?, val read: String?) {
     val day = days[today].orEmpty(); val need = profile?.sleepNeedH ?: 8.0
     val recovery = Scoring.recovery(days, today, need); val sleep = Scoring.sleep(days, today, need); val effort = Scoring.effort(day); val steps = day[Metric.STEPS]
-    val easy = recovery != null && Findings.together(days, today) != null
+    val easy = recovery != null && (Findings.together(days, today) != null || Insights.shortNight(day, need))
     companion object {
         fun read(c: Context): Glance {
             val today = LocalDate.now(); val saved = Store(c).load(); val raw = RepRaw(c); val from = today.minusDays(30); val all = raw.load(from.minusDays(1)); Goals.load(c)
@@ -50,7 +50,7 @@ class Glance(val days: Days, val profile: Profile?, val today: LocalDate, val fr
             val beats = all.lastOrNull { it.metric == RepProtocol.M_HR && it.date == today }?.let { x -> RepProtocol.slots(x).filter { it.second in 25..240 } }.orEmpty()
             val bins = beats.groupBy({ (it.first.hour * 60 + it.first.minute) / 10 }, { it.second })
             return Glance(s.merged(), s.profile, today, s.fromPhone(today), List(144) { bins[it]?.average() }, beats.lastOrNull()?.let { clock(it.first.hour + it.first.minute / 60.0) },
-                raw.lastRead()?.let { t -> Instant.ofEpochMilli(t).atZone(ZoneId.systemDefault()).let { if (it.toLocalDate() == today) clock(it.hour + it.minute / 60.0) else if (it.toLocalDate() == today.minusDays(1)) "yesterday" else it.format(java.time.format.DateTimeFormatter.ofPattern("d MMM")) } })
+                raw.lastRead()?.let { t -> Instant.ofEpochMilli(t).atZone(ZoneId.systemDefault()).let { if (it.toLocalDate() == today) it.format(java.time.format.DateTimeFormatter.ofPattern("EEE")) + " " + clock(it.hour + it.minute / 60.0) else if (it.toLocalDate() == today.minusDays(1)) "yesterday" else it.format(java.time.format.DateTimeFormatter.ofPattern("d MMM")) } })
         }
     }
 }
@@ -80,7 +80,9 @@ object Widgets {
     }
 
     /** Beside the title, where there is room. */
-    private fun Pen.age(g: Glance, w: Int) { if (w >= 170 && g.read != null) text("Band ${g.read}", w - 18f, 32f, 12f, muted, 400, right = true) }
+    private fun Pen.age(g: Glance, w: Int) { if (w >= 200 && g.read != null) text("Band ${g.read}", w - 18f, 32f, 12f, muted, 400, right = true) }
+    /** A widget that stopped updating must not pass for today, so a small one names its day. */
+    private fun titled(s: String, g: Glance, w: Int) = if (w >= 200) s else "$s, ${g.today.format(java.time.format.DateTimeFormatter.ofPattern("EEE"))}"
     private fun word(g: Glance): String = if (g.easy) "Take it easier" else word(g.recovery?.value)
     private fun word(v: Int?) = when { v == null -> "No score yet"; v >= 67 -> "Ready"; v >= 34 -> "Normal for you"; else -> "Take it easier" }
     fun spoken(f: Face, g: Glance): String = when (f) {
@@ -111,12 +113,12 @@ object Widgets {
                     rows.forEachIndexed { i, (n, v, p) -> val y = 14f + gap * i + gap * .52f; text(n, mid, y, 14f, muted, 500); text(v ?: "–", r, y, 18f, ink, 600, right = true); bar(mid, y + gap * .16f, r - mid, 6f, p.first, p.second) }
                 }
                 Face.RECOVERY -> {
-                    text("Recovery", 18f, 32f, 13f, muted, 500); age(g, w)
+                    text(titled("Recovery", g, w), 18f, 32f, 13f, muted, 500); age(g, w)
                     val size = if (h < 135) h * .34f else (h * .46f).coerceAtMost(80f); figure(g.recovery?.value?.toString() ?: "–", 18f, 34f + size * .9f, size, if (g.recovery == null) muted else main.of(s.light))
                     fit(word(g), 18f, low - 12f, 15f, ink, 600, w - 36f); bar(18f, low - 4f, w - 36f, 6f, (g.recovery?.value ?: 0) / 100f, main)
                 }
                 Face.STEPS -> {
-                    text("Steps", 18f, 32f, 13f, muted, 500); age(g, w); figure(g.steps?.let(::steps) ?: "–", 18f, 66f, if (w < 150) 28f else 34f, ink)
+                    text(titled("Steps", g, w), 18f, 32f, 13f, muted, 500); age(g, w); figure(g.steps?.let(::steps) ?: "–", 18f, 66f, if (w < 150) 28f else 34f, ink)
                     val extra = g.fromPhone >= 1; if (extra) fit("${steps(g.fromPhone)} from phone", 18f, 84f, 12f, muted, 400, w - 36f)
                     val vals = (6L downTo 0L).map { g.days[g.today.minusDays(it)]?.get(Metric.STEPS) ?: 0.0 }; val top = maxOf(vals.max(), Goals.steps.toDouble()); val y0 = if (extra) 94f else 80f; val room = low - y0; val step = (w - 36f) / 7
                     if (room > 16) vals.forEachIndexed { i, v -> val bh = (room * v / top).toFloat().coerceAtLeast(3f); column(18f + step * i + 2f, low - bh, step - 4f, bh, main, i == 6) }

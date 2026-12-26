@@ -37,6 +37,7 @@ data class Live(
     val running: Boolean = false,
 ) {
     val seconds: Long get() = if (samples.size < 2) 0 else (samples.last().first - samples.first().first) / 1000
+    companion object { fun day(samples: List<Pair<Long, Double>>, now: LocalDate): LocalDate = samples.firstOrNull()?.let { java.time.Instant.ofEpochMilli(it.first).atZone(java.time.ZoneId.systemDefault()).toLocalDate() } ?: now }
 }
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -67,16 +68,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun notificationsGranted() = Coach.schedule(getApplication())
 
     private var noteJob: Job? = null
+    private var noteOn: Any? = null
+    /** The band stopped recording during the night of [d]. */
+    fun cut(d: LocalDate) = saved.profile?.let { Findings.cut(pulse[d], days[d].orEmpty(), it.sleepNeedH, d < LocalDate.now()) } == true
     fun refreshNote() {
         val p = saved.profile ?: return
         if (trying) return // the model is being tested; the note follows
         val slot = Coach.slot()
-        val facts = Coach.facts(days, p, LocalDate.now(), slot)
+        val d = LocalDate.now(); val unwell = Coach.unwell(dayLog, journal, d); val cut = cut(d)
+        val facts = Coach.facts(days, p, d, slot, unwell = unwell, cut = cut)
         if (facts == noteFacts) return
         // Live steps change every few seconds: don't have the model rewrite the note each time.
         val now = System.currentTimeMillis()
-        if (repLive && note != null && slot == noteSlot && now - noteAt < 20 * 60_000) return
-        noteAt = now; noteSlot = slot
+        val on = listOf(days[d].orEmpty() - Metric.STEPS - Metric.TRIMP, unwell, cut, Goals.steps, p, saved.manual[d])
+        if (repLive && note != null && slot == noteSlot && now - noteAt < 20 * 60_000 && on == noteOn) return
+        noteOn = on; noteAt = now; noteSlot = slot
         noteFacts = facts
         // Two at once would wait for each other, and an old one must not answer after you picked another writer.
         val before = noteJob?.also { it.cancel() }
@@ -121,7 +127,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var naps by mutableStateOf<List<RepProtocol.Nap>>(emptyList()); private set
     /** What the band knows beyond the scores, by day. */
     class Extras(val nights: Map<LocalDate, RepProtocol.NightDetail> = emptyMap(), val sports: List<RepProtocol.Sport> = emptyList(), val moved: Map<LocalDate, RepProtocol.Moved> = emptyMap(),
-        val energy: Map<LocalDate, List<Pair<java.time.LocalDateTime, Int>>> = emptyMap(), val stress: Map<LocalDate, List<Pair<java.time.LocalDateTime, Int>>> = emptyMap(), val oxygen: Map<LocalDate, RepProtocol.Oxygen> = emptyMap())
+        val energy: Map<LocalDate, List<Pair<java.time.LocalDateTime, Int>>> = emptyMap(), val stress: Map<LocalDate, List<Pair<java.time.LocalDateTime, Int>>> = emptyMap(), val oxygen: Map<LocalDate, RepProtocol.Oxygen> = emptyMap(), val beats: Map<LocalDate, RepProtocol.Series> = emptyMap())
     var extras by mutableStateOf(Extras()); private set
     /** How much of the band has been read, 0 to 1. Null until reading starts. */
     var repProgress by mutableStateOf<Float?>(null); private set
@@ -142,7 +148,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         } catch (e: Exception) { RepLog.fault(app, RepLog.What.SAVE_FAILED, e); message = "Couldn't read saved data" }
         ble.onBeat = ::onBeat
         // Picks up what the background reads collected while the app was closed.
-        if (saved.profile != null && (saved.bandAddress != null || phoneSteps.allowed())) { RepJob.schedule(app); viewModelScope.launch { decodeBand() } }
+        if (saved.profile != null && (saved.bandAddress != null || phoneSteps.allowed())) { RepJob.schedule(app)
+            viewModelScope.launch(Dispatchers.Main) { decodeBand() } } // not at once: what it needs is set up further down
     }
 
     private val looks = app.getSharedPreferences("look", android.content.Context.MODE_PRIVATE)
@@ -186,12 +193,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         gymJob?.cancel(); gymJob = viewModelScope.launch { while (true) { delay(500); gymTick() } }
     }
     private fun gymTick() {
-        gymNow = System.currentTimeMillis(); val g = (gym ?: return).beat(gymPulse); if (g != gym) gym = g
+        gymNow = System.currentTimeMillis(); newDay(); val g = (gym ?: return).beat(gymPulse); if (g != gym) gym = g
+        if (g.forgotten(gymNow)) { finishGym(g.touched); message = "Your gym session was finished, because an hour went by without a tap"; if (!visible) hidden(); return }
         if (!g.told && g.state(gymNow, gymPulse, gymCalm()) == Gym.State.READY) { gym = g.copy(told = true); LiveService.ready(getApplication(), g.exercises.last() + 1) }
     }
     fun gymSet() { val now = System.currentTimeMillis(); gymNow = now; gym = gym?.let { if (it.restFrom == null) it.setDone(now, gymPulse) else it.startSet(now) } }
     fun gymNext() { gym = gym?.nextExercise(System.currentTimeMillis()) }
-    fun finishGym() { gymJob?.cancel(); gym = gym?.finish(System.currentTimeMillis()); if (live.running) stopLive() }
+    fun finishGym(at: Long = System.currentTimeMillis()) { gymJob?.cancel(); gym = gym?.finish(at); if (live.running) stopLive() }
     fun closeGym() { gymJob?.cancel(); gym = null }
 
     // ---- The tour --------------------------------------------------------------------------
@@ -228,19 +236,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun rewrite() { Coach.forget(getApplication()); noteFacts = emptyList(); noteSlot = null; note = null; refreshNote() }
     private suspend fun decodeNow() {
         val profile = saved.profile ?: return
+        // Shown only at the end: "Delete all data" may be tapped while this works.
+        var put = {}
         val decoded = withContext(Dispatchers.Default) {
             val from = LocalDate.now().minusDays(30)
             val all = repRaw.load(from.minusDays(1))
             runCatching { phoneSteps.sample() }
-            power = Power.of(all, repRaw); wear = Wear.of(repRaw.allBattery()); repRaw.batteryLog().lastOrNull()?.let { battery = it.second; batteryAt = it.first }
+            val power = Power.of(all, repRaw); val wear = Wear.of(repRaw.allBattery()); val last = repRaw.batteryLog().lastOrNull()
             fun line(m: Int) = all.filter { it.metric == m }.associate { s -> s.date to RepProtocol.slots(s).filter { it.second in 1..100 } }.filterValues { it.size >= 2 }
             val oxygen = mutableMapOf<LocalDate, RepProtocol.Oxygen>()
-            naps = mutableListOf<RepProtocol.Nap>().also { RepProtocol.daily(all, null, found = it, oxygen = oxygen) }
-            extras = Extras(RepProtocol.nights(all), RepProtocol.sports(all), all.filter { it.metric == RepProtocol.M_ACTIVITY }.associate { it.date to RepProtocol.moved(it) }, line(RepProtocol.M_21), line(RepProtocol.M_STRESS), oxygen)
-            pulse = all.filter { it.metric == RepProtocol.M_HR }.associate { s ->
-                val bins = RepProtocol.slots(s).filter { it.second in 25..240 }.groupBy({ (it.first.hour * 60 + it.first.minute) / 5 }, { it.second })
-                s.date to List(288) { bins[it]?.average() }
-            }
+            val naps = mutableListOf<RepProtocol.Nap>().also { RepProtocol.daily(all, null, found = it, oxygen = oxygen) }
+            val extras = Extras(RepProtocol.nights(all), RepProtocol.sports(all), all.filter { it.metric == RepProtocol.M_ACTIVITY }.associate { it.date to RepProtocol.moved(it) }, line(RepProtocol.M_21), line(RepProtocol.M_STRESS), oxygen, all.filter { it.metric == RepProtocol.M_HR }.associateBy { it.date })
+            val pulse = all.filter { it.metric == RepProtocol.M_HR }.associate { it.date to RepProtocol.bins(it) }
+            put = { this@MainViewModel.power = power; this@MainViewModel.wear = wear; last?.let { battery = it.second; batteryAt = it.first }; this@MainViewModel.naps = naps; this@MainViewModel.extras = extras; this@MainViewModel.pulse = pulse }
             val (read, words) = Calibrate.days(getApplication(), all, saved, from)
             val sleeps = all.filter { (it.metric == RepProtocol.M_SLEEP || it.metric == RepProtocol.M_NAP) && it.date >= LocalDate.now().minusDays(1) }.map { "${if (it.metric == RepProtocol.M_NAP) "Nap" else "Sleep"} record, ${it.date}: ${RepProtocol.outline(it)}" } +
                 naps.filter { it.start.toLocalDate() >= LocalDate.now().minusDays(1) }.map { "Nap found, ${it.start} to ${it.end}: ${hm(it.hours)}, ${if (it.exact) "from the band's record" else "from breathing only"}" } +
@@ -249,13 +257,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 "Breathing today: " + RepProtocol.slots(all.lastOrNull { it.metric == RepProtocol.M_BREATH && it.date == LocalDate.now() } ?: RepProtocol.Series(LocalDate.now(), RepProtocol.M_BREATH, emptyList())).filter { it.second in 5..40 }.map { it.first.hour }.groupingBy { it }.eachCount().entries.joinToString { "${it.key}h ×${it.value}" }.ifEmpty { "none" }
             Triple(words + unconfirmed(all) + sleeps, read, phoneSteps.unworn(timedSteps, all, from, repRaw.stepsRead()))
         }
-        if (saved.profile != profile) return // changed or deleted meanwhile
+        if (saved.profile == null) { repRaw.clear(); phoneSteps.clear() } // deleted meanwhile
+        if (saved.profile != profile) return
+        put()
         repUnconfirmed = decoded.first; lastRead = repRaw.lastRead()
         update(saved.with(decoded.second, decoded.third, timedReady)); refreshWidgets(); refreshBackup()
         runCatching { Nudge.plan(getApplication(), days, profile) }
     }
 
     private fun onBeat(bpm: Int, rr: List<Double>) {
+        // Nobody records for four hours: it was forgotten, and would keep the band from being read.
+        if (live.running && (gym == null || gym?.over != null) && (live.samples.firstOrNull()?.first ?: Long.MAX_VALUE) < System.currentTimeMillis() - LiveService.LONGEST) { stopLive(); message = "The recording stopped after 4 hours. You can still save it."; if (!visible) hidden(); return }
         if (live.running) live = live.copy(samples = live.samples + (System.currentTimeMillis() to bpm.toDouble()), rr = live.rr + rr)
     }
 
@@ -291,7 +303,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     else -> "Band readings updated"
                 }
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { if (!quiet) message = e.message ?: "Couldn't read the band" }
+            catch (e: Exception) { if (!quiet) message = e.message ?: "Couldn't read the band"; if (saved.profile != null) decodeBand() } // what did arrive is saved, so show it
             finally { repStep = null; repProgress = null; if (!done) lastRepTry = now - 28 * 60_000 } // out of reach or cut short: soon worth another try
             if (visible && wantLive && saved.bandAddress != null) startRepLive(auto = true)
         }
@@ -344,7 +356,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** [hr] is null when the pulse is gone and -1 when this report just didn't carry one. */
     private fun onReport(hr: Int?, steps: Int?) {
         if (hr == null) repBpm = null else if (hr > 0) { val t = System.currentTimeMillis(); repBpm = hr; repBpmAt = t; repPulse = pulseCheck.add(hr, t); if (repPulse != PulseCheck.State.STUCK) { onBeat(hr, emptyList()); trace = trace.filter { it.first > t - 600_000 } + (t to hr) } }
-        val clock = java.time.LocalTime.now()
+        newDay(); val clock = java.time.LocalTime.now()
         // Around midnight the band's total may still be yesterday's.
         if (steps == null || steps <= 0 || saved.profile == null || clock.toSecondOfDay() !in 120..86_340) return
         val now = System.currentTimeMillis(); val today = LocalDate.now()
@@ -357,12 +369,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     val repLive get() = liveJob?.isActive == true
+    /** After this any Noise REP nearby is taken. Until then only yours is ever read. */
+    fun useNewBand() { val old = liveJob; stopRepLive(); viewModelScope.launch { bandJob?.cancelAndJoin(); old?.join(); update(saved.copy(bandAddress = null)); wantLive = true; syncBand() } }
     fun stopRepLive() { wantLive = false; liveJob?.cancel() }
     /** The day being lived; an app left open overnight must not stay on yesterday. */
     var today by mutableStateOf(LocalDate.now()); private set
     /** The day every tab shows. It moves on with midnight unless an earlier day was picked. */
     var date by mutableStateOf(LocalDate.now())
-    fun shown() { visible = true; showBackup(); val d = LocalDate.now(); if (d != today) { if (date == today) date = d; today = d } }
+    fun shown() { visible = true; showBackup(); newDay() }
+    private fun newDay() { val d = LocalDate.now(); if (d != today) { if (date == today) date = d; today = d } }
     /** Off screen the band is released, so NoiseFit can use it. A recording keeps it, and [turning] the phone changes nothing. */
     fun hidden(turning: Boolean = false) { if (turning) return; if (visible) refreshWidgets(); visible = false; if (!live.running) { bandJob?.cancel(); liveJob?.cancel() } }
 
@@ -381,7 +396,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 connected = health.granted().isNotEmpty()
                 if (connected) {
-                    val r = withContext(Dispatchers.Default) { health.sync(saved.profile) }
+                    val r = withContext(Dispatchers.Default) { health.sync(saved.profile, known = days) }
                     sources = r.sources
                     timedSteps = r.phoneSteps; timedReady = true
                     // Loads worked out by older rules must not outlive the rule.
@@ -435,20 +450,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (hrv != null) v[Metric.HRV] = hrv
         if (rhr != null || hrv != null) update(saved.copy(check = saved.check + (today to v.toMap())))
         message = if (rhr == null) (if (hrv != null) "Saved HRV. Resting HR from last night was kept, because it's more reliable." else "Last night's readings were kept, because they're more reliable than a short check.") else if (hrv != null) "Saved resting HR and HRV for today" else "Saved resting HR. This sensor sent no beat-to-beat data, so HRV couldn't be measured."
+        val used = days[today].orEmpty() // left out once your usual comes from nights
+        if (rhr != null && Metric.RHR !in used || hrv != null && Metric.HRV !in used) message = "Saved, but not used for Recovery: awake, your pulse is higher than in the nights it would be compared with."
         discardLive()
     }
 
     fun saveWorkout() {
         val p = saved.profile ?: return
-        val today = LocalDate.now()
+        val today = Live.day(live.samples, LocalDate.now()) // a workout belongs to the day it began
         val load = Scoring.trimp(live.samples, Insights.restFor(days, today), p.maxHr(today), p.male, capMin = .5)
         val old = saved.live[today]?.get(Metric.TRIMP) ?: 0.0
         update(saved.copy(live = saved.live + (today to mapOf(Metric.TRIMP to old + load))))
-        message = "Workout added to today's effort"
+        message = if (today == LocalDate.now()) "Workout added to today's effort" else "Workout added to yesterday's effort"
         discardLive()
     }
 
-    fun deleteAll() { extras = Extras(); battery = null; batteryAt = null; power = Power(emptyList()); wear = Wear(null, 0); page = null; naps = emptyList(); Calibrate.clear(getApplication()); bandJob?.cancel(); syncJob?.cancel(); lastRead = null; Coach.clear(getApplication()); note = null; noteFacts = emptyList(); RepJob.cancel(getApplication()); ble.close(); stopRepLive(); repRaw.clear(); phoneSteps.clear(); timedSteps = emptyList(); pulse = emptyMap(); trace = emptyList(); repReport = null; repUnconfirmed = emptyList(); discardLive(); sources = emptyList(); water.clear(); journal.clear(); dayLog.clear(); Wake.clear(getApplication()); stopUpdate(); Updater.clear(getApplication()); closeGym(); LocalAi.clear(getApplication()); modelName = null; noteJob?.cancel(); LocalAi.pick(getApplication(), LocalAi.Writer.BEST); writer = LocalAi.Writer.BEST; Nudge.clear(getApplication()); Cards.reset(getApplication()); Backup.clear(getApplication()); showBackup(); Goals.clear(getApplication()); RepLog.clear(getApplication()); update(Saved()); store.deleteCopies() }
+    fun deleteAll() { extras = Extras(); battery = null; batteryAt = null; power = Power(emptyList()); wear = Wear(null, 0); page = null; naps = emptyList(); Calibrate.clear(getApplication()); bandJob?.cancel(); syncJob?.cancel(); lastRead = null; Coach.clear(getApplication()); note = null; noteFacts = emptyList(); RepJob.cancel(getApplication()); ble.close(); stopRepLive(); repRaw.clear(); phoneSteps.clear(); timedSteps = emptyList(); pulse = emptyMap(); trace = emptyList(); repReport = null; repUnconfirmed = emptyList(); discardLive(); sources = emptyList(); water.clear(); journal.clear(); dayLog.clear(); Wake.clear(getApplication()); stopUpdate(); Updater.clear(getApplication()); closeGym(); LocalAi.clear(getApplication()); modelName = null; noteJob?.cancel(); LocalAi.pick(getApplication(), LocalAi.Writer.BEST); writer = LocalAi.Writer.BEST; Nudge.clear(getApplication()); Cards.reset(getApplication()); Backup.clear(getApplication()); showBackup(); Goals.clear(getApplication()); RepLog.clear(getApplication()); update(Saved()); store.deleteCopies()
+        // Nothing of it may stay on the lock screen or in a widget, and the next person starts fresh.
+        getApplication<Application>().getSystemService(android.app.NotificationManager::class.java).cancelAll(); looks.edit().clear().apply(); mode = Mode.PHONE; colours = Colours.CLASSIC; toured = false; touring = false; refreshWidgets()
+        // A read that was still busy may have written once more.
+        val busy = listOfNotNull(bandJob, syncJob, liveJob); viewModelScope.launch { busy.forEach { it.join() }; if (saved.profile == null) { repRaw.clear(); phoneSteps.clear() } } }
     // ---- Backup --------------------------------------------------------------------------
     /** [auto]: the app refreshes the file by itself. */
     class BackupState(val at: Long?, val auto: Boolean, val failed: Boolean, val undo: Boolean, val locked: Boolean)
@@ -518,6 +539,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         showBackup(); refreshWidgets()
     }
 
+    /** Every day in one table, for a spreadsheet. */
+    fun saveTable(uri: android.net.Uri) = viewModelScope.launch { val need = saved.profile?.sleepNeedH ?: 8.0; val all = days
+        message = try { withContext(Dispatchers.IO) { getApplication<Application>().contentResolver.openOutputStream(uri, "wt")!!.use { it.write(Findings.table(all, need).toByteArray()) } }; "Saved ${all.size} days" }
+            catch (e: CancellationException) { throw e } catch (e: Exception) { "Couldn't save the table" }
+    }
     /** Writes the app log to a file you choose. */
     fun saveLog(uri: android.net.Uri) = viewModelScope.launch {
         message = try { withContext(Dispatchers.IO) { getApplication<Application>().contentResolver.openOutputStream(uri)!!.use { it.write(RepLog.lines(getApplication()).joinToString("\n").toByteArray()) } }; "Log saved" }
