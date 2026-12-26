@@ -295,7 +295,7 @@ internal fun PrivacyCard(vm: MainViewModel) {
     Section("Your data and permissions") {
         Note("All your data is on this phone. The app has no internet access, no account and no ads.")
         Ask.here().forEach { a -> Line(a.title, when (a.given(c)) { true -> "Allowed"; false -> "Not allowed"; null -> "" }, a.why) }
-        Note("The app also starts its hourly band reading again after the phone restarts, and can pass a silent alarm to your clock app when you tap for it.", Muted)
+        Note("The app also starts its hourly band reading again after the phone restarts. It can wake the phone and buzz, only for a silent alarm that you set.", Muted)
         QuietButton("Change permissions") { runCatching { c.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", c.packageName, null))) }.onFailure { vm.message = "Open your phone's settings, then Apps and BandVitals" } }
     }
 }

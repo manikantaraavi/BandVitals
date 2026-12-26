@@ -22,7 +22,7 @@ An Android app that reads a Noise REP fitness band directly over Bluetooth. No a
 - **Effort and steps**, with a daily target. The phone can fill in steps while the band is off.
 - **Live heart rate** and a gym mode that tells you when your pulse is calm enough for the next set
 - **Morning check-in**, to see if the recovery score fits how you feel
-- **Silent alarm** for your wake-up time, in the phone's clock app
+- **Silent alarm**: your phone buzzes at the time you pick, light, medium or strong
 - **"Not a workout"**, to take a motorbike ride or a stressful hour out of your effort
 - **Biological age estimate**, trends, a journal and a weekly story
 - **A daily note**, written by fixed rules or by an AI model on your phone
@@ -83,7 +83,7 @@ You need JDK 21 and the Android SDK.
 | Physical activity, optional | Phone steps while the band is off |
 | Health Connect, optional | Reads health data other apps saved. It never writes. |
 
-The app can also hand an alarm to the phone's clock app, and start its hourly reading again after a restart. Android doesn't ask about these.
+The app can also buzz the phone for a silent alarm you set, and start its hourly reading again after a restart. Android doesn't ask about these.
 
 Internet access isn't on the list, and the build stops if a library adds it.
 

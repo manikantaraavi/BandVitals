@@ -201,7 +201,7 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
     DayTitle(vm, null, if (date == today) vm.lastRead?.let { t -> "Band read ${ago(t)}" + (vm.battery?.let { ". Battery ${it.percent}%" + if (it.charge == 1) ", charging" else "" } ?: "") + if (vm.bluetoothOn) "" else ". Bluetooth is off" } else null)
     vm.battery?.takeIf { date == today && it.percent <= 20 && it.charge != 1 && it.charge != 3 }?.let { Panel { Text("Charge your band", style = body(17, Bad, 600)); Note("Its battery is at ${it.percent}%, so it may not last the night.") } }
     if (vm.repStep != null) Syncing(vm.repStep!!, vm.repProgress) else if (vm.syncing) Busy()
-    if (date == today) { TourCard(vm); BackupReminder(vm) }
+    RingingCard(); if (date == today) { TourCard(vm); BackupReminder(vm) }
     if (days.isEmpty() && !vm.syncing) Panel("No readings yet") {
         Note("Read your Noise REP directly, or type in the numbers you see in NoiseFit.")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { MainButton("Connect") { open(4) }; QuietButton("Enter by hand") { editing = true } }
@@ -244,7 +244,8 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
     val story = remember(days, p, today, effects) { Story.of(days, p, today, effects) }
     @Composable fun show(card: Card) { when (card) {
         Card.FEEL -> if (date == today && days.isNotEmpty() && java.time.LocalTime.now().hour >= 4) FeelCard(vm, date, recovery?.value) { Scoring.recovery(days, it, p.sleepNeedH)?.value }
-        Card.TONIGHT -> if (date == today && days.isNotEmpty()) TonightCard(days, p, date) { vm.message = it }
+        Card.TONIGHT -> if (date == today && days.isNotEmpty()) TonightCard(days, p, date)
+        Card.ALARM -> if (date == today) AlarmPanel(remember(days, p, date) { Insights.tonight(days, p.sleepNeedH, date).wake }) { vm.message = it }
         Card.NOTE -> if (date == today && days.isNotEmpty()) NoteCard(vm)
         Card.STORY -> if (date == today && story != null) StoryCard(story)
         Card.JOURNAL -> JournalCard(vm, date, effects)
@@ -327,7 +328,7 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
 
 /** When to sleep tonight and how long, with the sum behind it. */
 @Composable
-private fun TonightCard(days: Days, p: Profile, date: LocalDate, say: (String) -> Unit) {
+private fun TonightCard(days: Days, p: Profile, date: LocalDate) {
     val t = remember(days, p, date) { Insights.tonight(days, p.sleepNeedH, date) }
     // Another wake-up time, picked by dragging, moves the bedtime with it.
     var picked by rememberSaveable(date) { mutableStateOf<Double?>(null) }
@@ -343,9 +344,6 @@ private fun TonightCard(days: Days, p: Profile, date: LocalDate, say: (String) -
             SleepWindow(days, date, bed, wake) { picked = it }
             Note(if (late) "Your bedtime has passed, so sleep as soon as you can." else "Start winding down around ${clock(Math.round((bed - .75) * 12) / 12.0)}, to wake at ${if (picked == null) "your usual " else ""}${clock(wake)}.")
             if (picked != null) Link("Back to my usual wake time") { picked = null } else Note("Slide the bar to try another wake-up time.", Muted)
-            val c = LocalContext.current
-            QuietButton("Silent alarm for ${clock(wake)}") { if (!SilentAlarm.set(c, wake)) say("No clock app on this phone took the alarm") }
-            Note("An alarm in your phone's clock app that buzzes without sound, so keep the phone right next to you. Check in the clock app that the alarm is set to vibrate. To feel it on your wrist, look for the alarm in NoiseFit instead.", Muted)
         } else Note("A bedtime appears after 5 nights with a wake-up time.")
         var why by rememberSaveable { mutableStateOf(false) }
         Column {
@@ -576,7 +574,7 @@ private fun SleepScreen(vm: MainViewModel, p: Profile) {
             n.inBed?.let { Line("Time in bed", hm(it / 60), "${(100 * slept / (it / 60)).coerceAtMost(100.0).f(0)}% of it asleep") }
         }
     }
-    if (today == now) TonightCard(days, p, today) { vm.message = it }
+    if (today == now) { TonightCard(days, p, today); AlarmPanel(remember(days, p, today) { Insights.tonight(days, p.sleepNeedH, today).wake }) { vm.message = it } }
     val debt = Insights.sleepDebt(days, p.sleepNeedH, today)
     Section("Sleep bank") {
         if (debt == null) Note("Needs 5 nights in the last 7.")

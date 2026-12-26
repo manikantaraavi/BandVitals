@@ -1,8 +1,6 @@
 package com.repvitals
 
 import android.content.Context
-import android.content.Intent
-import android.provider.AlarmClock
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.unit.dp
@@ -70,12 +68,4 @@ internal fun FeelCard(vm: MainViewModel, date: LocalDate, score: Int?, scoreOn: 
 internal fun Workout(vm: MainViewModel, name: String, right: String, sub: String?, from: LocalDateTime, minutes: Int, on: Boolean) {
     val to = from.plusMinutes(minutes.toLong()); val off = vm.dayLog.isSkipped(from, to)
     Column { Line(name, if (off) "Not counted" else right, sub); if (on) Link(if (off) "Count it again" else "Not a workout") { vm.countWorkout(from, to, off) } }
-}
-
-/** The phone's own clock app keeps the alarm, so it rings even when this app is closed. */
-object SilentAlarm {
-    fun intent(wake: Double): Intent { val m = Math.floorMod(Math.round(wake * 60).toInt(), 1440)
-        return Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, m / 60).putExtra(AlarmClock.EXTRA_MINUTES, m % 60).putExtra(AlarmClock.EXTRA_VIBRATE, true).putExtra(AlarmClock.EXTRA_RINGTONE, AlarmClock.VALUE_RINGTONE_SILENT)
-            .putExtra(AlarmClock.EXTRA_MESSAGE, "BandVitals").putExtra(AlarmClock.EXTRA_SKIP_UI, false) }
-    fun set(c: Context, wake: Double) = runCatching { c.startActivity(intent(wake)) }.isSuccess
 }
