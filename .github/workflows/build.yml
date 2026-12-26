@@ -45,6 +45,7 @@ jobs:
           KEY: ${{ secrets.SIGNING_KEY }}
         run: |
           mkdir -p ~/.android
+          echo "ANDROID_USER_HOME=$HOME/.android" >> "$GITHUB_ENV"
           if [ -n "$KEY" ]; then echo "$KEY" | base64 -d > ~/.android/debug.keystore
           elif [ "$GITHUB_REF" = refs/heads/main ]; then echo "::error::Add the SIGNING_KEY secret before making a release"; exit 1
           else echo "::warning::No SIGNING_KEY secret: these APKs can't update an installed app"; fi
@@ -52,8 +53,12 @@ jobs:
       - name: Signed with the key that installed apps know
         if: github.ref == 'refs/heads/main'
         run: |
+          signer="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/lib/apksigner.jar"
           for f in build/release/*.apk; do
-            "$JAVA_HOME/bin/java" -jar "$(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)/lib/apksigner.jar" verify --print-certs "$f" | grep -q "SHA-256 digest: ed470307c8ecd9e1699e6470083a8326fa518ad8eaeb3d7d2a17e8e07ef8792f" || { echo "::error::$f has the wrong signature"; exit 1; }
+            # Read it all first: a pipe that closes early would count as a failure.
+            found=$("$JAVA_HOME/bin/java" -jar "$signer" verify --print-certs "$f")
+            echo "$f"; echo "$found" | grep SHA-256
+            [[ "$found" == *ed470307c8ecd9e1699e6470083a8326fa518ad8eaeb3d7d2a17e8e07ef8792f* ]] || { echo "::error::$f has the wrong signature"; exit 1; }
           done
       - uses: actions/upload-artifact@v7
         with: { name: BandVitals, path: build/release, retention-days: 14 }
