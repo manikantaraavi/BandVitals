@@ -46,6 +46,7 @@
 
     <application
         android:allowBackup="false"
+        android:dataExtractionRules="@xml/extract"
         android:icon="@mipmap/ic_launcher"
         android:label="BandVitals"
         android:networkSecurityConfig="@xml/network"
@@ -67,9 +68,11 @@
         <receiver android:name=".UpdateAnswer" android:exported="false" />
         <!-- A library would use this to send its own usage figures. Without it they have nowhere to go. -->
         <service android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery" tools:node="remove" />
-        <service android:name=".WakeService" android:exported="false" android:foregroundServiceType="systemExempted" />
-        <receiver android:name=".WakeAgain" android:exported="false">
+        <!-- The alarm also works after a restart, before the phone is unlocked. It reads only its time and strength. -->
+        <service android:name=".WakeService" android:directBootAware="true" android:exported="false" android:foregroundServiceType="systemExempted" />
+        <receiver android:name=".WakeAgain" android:directBootAware="true" android:exported="false">
             <intent-filter>
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />

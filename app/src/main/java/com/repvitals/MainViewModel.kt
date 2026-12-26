@@ -1,5 +1,6 @@
 package com.repvitals
 
+import kotlinx.coroutines.sync.withLock
 import android.app.Application
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -97,6 +98,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var goTo by mutableStateOf<Int?>(null)
     /** The page open inside the Band tab. Null is its menu. */
     internal var page by mutableStateOf<BandPage?>(null)
+    /** Goes to a tab. In the Band tab to [at], or its menu: never to whatever was open there last. */
+    internal fun show(tab: Int, at: BandPage? = null) { page = at; goTo = tab }
     var wear by mutableStateOf(Wear(null, 0)); private set
     private fun refreshWidgets() { viewModelScope.launch(Dispatchers.Default) { runCatching { Widgets.refresh(getApplication()) } } }
 
@@ -147,14 +150,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun pickMode(m: Mode) { mode = m; looks.edit().putString("mode", m.name).apply(); refreshWidgets() }
 
     /** Turns the saved band replies into daily readings. */
+    private val decoding = kotlinx.coroutines.sync.Mutex()
     private suspend fun decodeBand() {
-        try { decodeNow() } catch (e: CancellationException) { throw e }
+        // One at a time: an older one must not finish last and put back what it knew.
+        try { decoding.withLock { decodeNow() } } catch (e: CancellationException) { throw e }
         catch (e: Exception) { RepLog.fault(getApplication(), RepLog.What.DECODE_FAILED, e); message = "Couldn't work out the band's readings" }
     }
     val water = Water(app)
     val journal = Journal(app)
     val dayLog = DayLog(app)
-    init { Wake.restore(app); Updater.tidy(app); if (Updater.due(app)) update { Updater.check(app, quiet = true) } }
+    init { Wake.restore(app); update { Updater.resume(app); if (Updater.due(app)) Updater.check(app, quiet = true) } }
     private var updating: kotlinx.coroutines.Job? = null
     /** In the view model, so a download goes on while you look at another tab. */
     fun update(work: suspend () -> Unit) { updating?.cancel(); updating = viewModelScope.launch { work() } }
@@ -225,8 +230,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { phoneSteps.sample() }
             power = Power.of(all, repRaw); wear = Wear.of(repRaw.allBattery()); repRaw.batteryLog().lastOrNull()?.let { battery = it.second; batteryAt = it.first }
             fun line(m: Int) = all.filter { it.metric == m }.associate { s -> s.date to RepProtocol.slots(s).filter { it.second in 1..100 } }.filterValues { it.size >= 2 }
-            extras = Extras(RepProtocol.nights(all), RepProtocol.sports(all), all.filter { it.metric == RepProtocol.M_ACTIVITY }.associate { it.date to RepProtocol.moved(it) }, line(RepProtocol.M_21), line(RepProtocol.M_STRESS))
             naps = mutableListOf<RepProtocol.Nap>().also { RepProtocol.daily(all, null, found = it) }
+            extras = Extras(RepProtocol.nights(all), RepProtocol.sports(all), all.filter { it.metric == RepProtocol.M_ACTIVITY }.associate { it.date to RepProtocol.moved(it) }, line(RepProtocol.M_21), line(RepProtocol.M_STRESS))
             pulse = all.filter { it.metric == RepProtocol.M_HR }.associate { s ->
                 val bins = RepProtocol.slots(s).filter { it.second in 25..240 }.groupBy({ (it.first.hour * 60 + it.first.minute) / 5 }, { it.second })
                 s.date to List(288) { bins[it]?.average() }
@@ -393,7 +398,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (withContext(Dispatchers.IO) { runCatching { getApplication<Application>().contentResolver.openInputStream(uri)!!.use { i -> val b = ByteArray(64); var n = 0; while (n < 64) { val r = i.read(b, n, 64 - n); if (r < 0) break; n += r }; Backup.looksLike(b.copyOf(n)) } }.getOrDefault(false) }) { openBackup(uri); return@launch }
         try {
             val (p, d) = withContext(Dispatchers.IO) {
-                store.parseImport(getApplication<Application>().contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() })
+                store.parseImport(getApplication<Application>().contentResolver.openInputStream(uri)!!.use { i -> val o = java.io.ByteArrayOutputStream(); val b = ByteArray(65_536)
+                    while (true) { val r = i.read(b); if (r < 0) break; if (o.size() + r > 30_000_000) throw BackupException("that file is too large to be from BandVitals"); o.write(b, 0, r) }; o.toByteArray().decodeToString() })
             }
             update(saved.copy(history = saved.history + d))
             if (p != null) setProfile(p)
@@ -485,7 +491,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         try {
             val k = password?.let { withContext(Dispatchers.Default) { Lock.key(it) } }; Backup.lock(c, k); val f = Backup.file(c)
             message = if (f == null) { if (k != null) "Password set. Save a new backup to use it." else "Password removed. New backups aren't locked." }
-                else { withContext(Dispatchers.IO) { Backup.write(c, f) }; if (k != null) "Your backup is locked now" else "Your backup isn't locked any more" }
+                else { withContext(Dispatchers.IO) { Backup.write(c, f) }; if (k != null) "Your backup is locked now. Older copies of it, on a computer or in a cloud folder, are still open. Delete them." else "Your backup isn't locked any more" }
         } catch (e: CancellationException) { throw e } catch (e: Exception) { RepLog.fault(c, RepLog.What.BACKUP_FAILED, e); message = words(e, "Couldn't write the backup. Save a new one.") } finally { unlocking = false }
         showBackup()
     }

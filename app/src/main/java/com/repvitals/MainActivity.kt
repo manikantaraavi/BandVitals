@@ -17,7 +17,7 @@ class MainActivity : ComponentActivity() {
         setContent { App(vm) }
     }
     /** A widget opens its own screen. */
-    private fun open(i: android.content.Intent?) { i?.getIntExtra("tab", -1)?.takeIf { it in 0..4 }?.let { vm.date = java.time.LocalDate.now(); vm.goTo = it } }
+    private fun open(i: android.content.Intent?) { i?.getIntExtra("tab", -1)?.takeIf { it in 0..4 }?.let { vm.date = java.time.LocalDate.now(); vm.show(it) } }
     override fun onNewIntent(intent: android.content.Intent) { super.onNewIntent(intent); open(intent) }
     fun bars(light: Boolean) {
         val clear = android.graphics.Color.TRANSPARENT

@@ -21,17 +21,17 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.launch
 
 /** A short look at what the app can do. */
-object Tour {
+internal object Tour {
     /** [tab]: the screen the page is about, for its button. */
-    class Page(val title: String, val text: String, val points: List<String>, val button: String, val tab: Int)
+    class Page(val title: String, val text: String, val points: List<String>, val button: String, val tab: Int, val page: BandPage? = null)
 
     fun pages(ai: String) = listOf(
         Page("Your band, without NoiseFit in between", "BandVitals reads your Noise REP directly over Bluetooth.", listOf("Set the band up in NoiseFit once, then connect it in the Band tab.", "Close NoiseFit while this app reads. Only one app can use the band at a time."), "Open Band", 4),
         Page("Recovery and sleep", "Each morning you see how rested you are, and why.", listOf("Recovery needs some days first, to learn what is usual for you.", "Naps count too. After 6 pm they count for tomorrow."), "Open Sleep", 1),
         Page("Activity and gym mode", "Steps, effort and your live heart rate.", listOf("Gym mode counts sets and tells you when your pulse is calm enough for the next one.", "When the band is off, your phone can fill in the steps if you allow it."), "Open Activity", 2),
         Page("Journal and reminders", "Tap what was part of your day, such as late coffee.", listOf("After five nights with it and five without, you see how your sleep score differs.", "In the evening the app can remind you to wind down or to charge the band."), "Open Today", 0),
-        Page("AI on your phone", ai, listOf("AI only rewrites the daily note. Scores never use it.", "You can change the model or switch AI off at any time."), "Open AI settings", 4),
-        Page("Only the permissions it needs", "Bluetooth is for reading your band. The others are your choice.", listOf("Notifications: your daily note and reminders.", "Physical activity: phone steps while the band is off.", "Health Connect: reads what other health apps saved there."), "See them all", 4),
+        Page("AI on your phone", ai, listOf("AI only rewrites the daily note. Scores never use it.", "You can change the model or switch AI off at any time."), "Open AI settings", 4, BandPage.AI),
+        Page("Only the permissions it needs", "Bluetooth is for reading your band. The others are your choice.", listOf("Notifications: your daily note and reminders.", "Physical activity: phone steps while the band is off.", "Health Connect: reads what other health apps saved there."), "See them all", 4, BandPage.PRIVACY),
         Page("Your data stays yours", "All of it is on this phone. The app never sends it anywhere and needs no account.", listOf("Save a backup in the Band tab, with a password if you like, so a lost phone doesn't mean lost data.", "Check for updates there too. That is the only thing the app uses the internet for.", "Scores are estimates, not medical advice."), "Open Band", 4))
 
     /** What the AI page says about this phone. */
@@ -71,7 +71,7 @@ internal fun TourPages(vm: MainViewModel, close: () -> Unit) {
                     Text(p.title, Modifier.semantics { heading() }, style = display(36, weight = 500))
                     Text(p.text, style = body(20, Ink))
                     p.points.forEach { Text(it, style = body(17, Soft)) }
-                    QuietButton(p.button) { close(); vm.goTo = p.tab }
+                    QuietButton(p.button) { close(); vm.show(p.tab, p.page) }
                 }
             }
             Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {

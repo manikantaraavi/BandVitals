@@ -26,6 +26,8 @@ class Power(points: List<Pair<LocalDateTime, Int>>) {
     val day: Double? = rate(week.filter { !isNight(it.first.first) }, 24.0)?.times(15)
     private fun isNight(t: LocalDateTime) = t.hour >= 22 || t.hour < 7
     val fullLasts: Double? = daysLeft(100)
+    /** Days left now, when [read] days have gone by since the band said [percent]. Zero or less: it may be empty. */
+    fun daysLeft(percent: Int, read: Double) = daysLeft(percent)?.minus(read.coerceAtLeast(0.0))
     fun daysLeft(now: Int): Double? = perDay?.takeIf { it >= 1 }?.let { now / it }
     /** The end of the last rise of 5 points or more: a single point up is only noise. */
     val charged: Pair<LocalDateTime, Int>? = run {

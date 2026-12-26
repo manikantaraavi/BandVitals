@@ -37,7 +37,11 @@ object Wake {
     /** Milliseconds on and off, and how hard (1 to 255) on phones that can vary it. */
     enum class Strength(val label: String, val power: Int, val on: Long, val off: Long) { LIGHT("Light", 90, 350, 1300), MEDIUM("Medium", 170, 700, 900), STRONG("Strong", 255, 1100, 400) }
     const val MINUTES = 5L
-    private fun prefs(c: Context) = c.getSharedPreferences("wake", Context.MODE_PRIVATE)
+    private var moved = false
+    /** Only the time and the strength: kept where the app can read them after a restart, before the phone is unlocked. */
+    private fun prefs(c: Context): android.content.SharedPreferences { val open = c.createDeviceProtectedStorageContext()
+        if (!moved && c.getSystemService(UserManager::class.java).isUserUnlocked) { runCatching { if (c.getSharedPreferences("wake", Context.MODE_PRIVATE).all.isNotEmpty()) open.moveSharedPreferencesFrom(c, "wake") }; moved = true }
+        return open.getSharedPreferences("wake", Context.MODE_PRIVATE) }
     /** The time it is set for. Kept as wall-clock time, so it stays 7:00 after a flight. */
     var at by mutableStateOf<LocalDateTime?>(null); private set
     var strength by mutableStateOf(Strength.STRONG); private set
@@ -57,12 +61,16 @@ object Wake {
     fun off(c: Context) { c.getSystemService(AlarmManager::class.java).cancel(ring(c)); rang(c) }
     internal fun rang(c: Context) { prefs(c).edit().remove("at").commit(); at = null }
     fun pick(c: Context, s: Strength) { prefs(c).edit().putString("strength", s.name).apply(); strength = s; buzz(c, s, false) }
-    /** Reads what was set and arms it again, after a restart, an update or a clock change. One that has gone by is dropped. */
-    fun restore(c: Context, now: LocalDateTime = LocalDateTime.now()) {
+    /** Reads what was set and arms it again, after a restart, an update or a clock change. One that has gone by is dropped, and [tell] says so. */
+    fun restore(c: Context, now: LocalDateTime = LocalDateTime.now(), tell: Boolean = true) {
         strength = Strength.entries.find { it.name == prefs(c).getString("strength", null) } ?: Strength.STRONG
         val w = runCatching { LocalDateTime.parse(prefs(c).getString("at", null)) }.getOrNull()
-        if (w == null) at = null else if (w > now) set(c, w) else if (!ringing && Duration.between(w, now).toMinutes() >= 1) rang(c)
+        if (w == null) at = null else if (w > now) set(c, w) else if (!ringing && Duration.between(w, now).toMinutes() >= 1) { rang(c); if (tell) missed(c, w) }
     }
+    /** The phone was off or restarting at that time. */
+    private fun missed(c: Context, w: LocalDateTime) { runCatching { val m = c.getSystemService(NotificationManager::class.java)
+        m.createNotificationChannel(NotificationChannel("wake_missed", "Missed alarm", NotificationManager.IMPORTANCE_DEFAULT))
+        m.notify(84, Notification.Builder(c, "wake_missed").setSmallIcon(R.drawable.ic_note).setContentTitle("Your ${clock(w.hour + w.minute / 60.0)} alarm didn't buzz").setContentText("The phone was off or restarting then.").setContentIntent(open(c)).setAutoCancel(true).build()) } }
     fun clear(c: Context) { off(c); if (ringing) c.stopService(Intent(c, WakeService::class.java)); prefs(c).edit().clear().apply(); strength = Strength.STRONG }
 
     @Suppress("DEPRECATION") private fun motor(c: Context): Vibrator = if (Build.VERSION.SDK_INT >= 31) c.getSystemService(VibratorManager::class.java).defaultVibrator else c.getSystemService(Vibrator::class.java)
@@ -87,7 +95,7 @@ class WakeService : Service() {
         return START_NOT_STICKY
     }
     private fun ring() {
-        Wake.restore(this); Wake.rang(this); Wake.ringing = true
+        Wake.restore(this, tell = false); Wake.rang(this); Wake.ringing = true
         lock = lock ?: getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "bandvitals:wake").apply { setReferenceCounted(false) }; lock!!.acquire((Wake.MINUTES + 1) * 60_000)
         getSystemService(NotificationManager::class.java).createNotificationChannel(NotificationChannel("wake", "Wake-up alarm", NotificationManager.IMPORTANCE_HIGH).apply { setSound(null, null); enableVibration(false); setBypassDnd(true); lockscreenVisibility = Notification.VISIBILITY_PUBLIC })
         fun does(a: String, n: Int) = PendingIntent.getService(this, n, Intent(this, WakeService::class.java).setAction(a), PendingIntent.FLAG_IMMUTABLE)
@@ -104,7 +112,7 @@ class WakeService : Service() {
 
 /** Android forgets alarms when the phone restarts. */
 class WakeAgain : BroadcastReceiver() { override fun onReceive(c: Context, i: Intent) { if (i.action in ACTIONS) Wake.restore(c) }
-    companion object { val ACTIONS = setOf(Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_TIMEZONE_CHANGED, Intent.ACTION_TIME_CHANGED) } }
+    companion object { val ACTIONS = setOf(Intent.ACTION_LOCKED_BOOT_COMPLETED, Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_TIMEZONE_CHANGED, Intent.ACTION_TIME_CHANGED) } }
 
 /** On top of Today while it buzzes. */
 @Composable

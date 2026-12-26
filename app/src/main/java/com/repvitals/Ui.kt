@@ -110,7 +110,7 @@ private fun Screens(vm: MainViewModel) {
                     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::openBackup) }
                     if (vm.closed != null) Section { OpenLocked(vm) } else Link("Restore a backup instead") { open.launch(ANY_FILE) }
                 } else when (page) {
-                    0 -> Today(vm, profile, scroll) { tab = it }
+                    0 -> Today(vm, profile, scroll) { if (it == 4) vm.page = null; tab = it }
                     1 -> SleepScreen(vm, profile)
                     2 -> ActivityScreen(vm, profile)
                     3 -> TrendsScreen(vm, profile)
@@ -868,7 +868,8 @@ private fun BandMenu(vm: MainViewModel, p: Profile) {
 }
 
 @Composable
-private fun DaysLeft(vm: MainViewModel, b: RepProtocol.Battery) { vm.power.daysLeft(b.percent)?.takeIf { b.charge != 1 }?.let { d -> Text(if (d < 1) "Less than a day left" else "About ${d.f(if (d < 3) 1 else 0)} days left", style = body(17, Ink, 600)) } }
+private fun DaysLeft(vm: MainViewModel, b: RepProtocol.Battery) { leftNow(vm, b)?.let { d -> Text(if (d <= 0) "It may be empty by now" else if (d < 1) "Less than a day left" else "About ${d.f(if (d < 3) 1 else 0)} days left", style = body(17, Ink, 600)) } }
+private fun leftNow(vm: MainViewModel, b: RepProtocol.Battery) = if (b.charge == 1) null else vm.power.daysLeft(b.percent, vm.batteryAt?.let { (System.currentTimeMillis() - it) / 86_400_000.0 } ?: 0.0)
 
 @Composable
 private fun BatteryPage(vm: MainViewModel) {
@@ -876,7 +877,7 @@ private fun BatteryPage(vm: MainViewModel) {
     Panel("Now", when (b.charge) { 1 -> "Charging"; 3 -> "Full"; else -> null }) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), itemVerticalAlignment = Alignment.CenterVertically) { Text("${b.percent}%", style = display(64, if (b.percent <= 20 && b.charge != 1) Bad else Ink)); Column { DaysLeft(vm, b); vm.batteryAt?.let { Note("Read ${ago(it)}", Muted) } } }
         BatteryChart(power.points)
-        if (b.charge != 1) power.daysLeft(b.percent)?.let { d -> java.time.LocalDateTime.now().plusMinutes((d * 1440).toLong()).let { Line("Runs out around", it.format(DateTimeFormatter.ofPattern("EEE d MMM")), "At the pace of the last 7 days") } }
+        leftNow(vm, b)?.takeIf { it > 0 }?.let { d -> java.time.LocalDateTime.now().plusMinutes((d * 1440).toLong()).let { Line("Runs out around", it.format(DateTimeFormatter.ofPattern("EEE d MMM")), "At the pace of the last 7 days") } }
         power.charged?.let { (t, v) -> Line("Last charged", "to $v%", "${t.toLocalDate().format(DAY)}, ${clock(t.hour + t.minute / 60.0)}") }
     }
     Panel("Battery use") {

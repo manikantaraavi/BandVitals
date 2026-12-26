@@ -41,7 +41,8 @@ object Updater {
         data class Ready(val r: Release) : State; data class Loading(val r: Release, val part: Float) : State
         /** Downloaded and checked. [allow]: Android first wants a yes to installs from this app. */
         data class Install(val r: Release, val allow: Boolean) : State
-        data class Failed(val why: String) : State
+        /** [late]: while downloading or installing, so Today shows it too. */
+        data class Failed(val why: String, val late: Boolean = false) : State
     }
     var state by mutableStateOf<State>(State.Idle); internal set
     const val LATEST = "https://api.github.com/repos/manikantaraavi/BandVitals/releases/latest"
@@ -99,8 +100,10 @@ object Updater {
                     val p = (100 * n / r.bytes).toInt(); if (p != told) { told = p; withContext(Dispatchers.Main) { state = State.Loading(r, p / 100f) } } } } }
                 if (n != r.bytes || sum.digest().joinToString("") { "%02x".format(it) } != r.sha256 || !right(f)) throw Stop("The file wasn't complete or wasn't ours, so it was deleted. Try again")
             }
+            // Android can end the app when you allow installs, so the finished download is remembered.
+            prefs(c).edit().putString("waiting", listOf(r.version, r.url, r.bytes, r.sha256).joinToString("\n")).apply()
             State.Install(r, !c.packageManager.canRequestPackageInstalls())
-        } catch (e: CancellationException) { f.delete(); state = State.Ready(r); throw e } catch (e: Exception) { f.delete(); State.Failed(words(e)) }
+        } catch (e: CancellationException) { f.delete(); state = State.Ready(r); throw e } catch (e: Exception) { f.delete(); State.Failed(words(e), true) }
     }
     /** The same app, a newer version, signed with the same key. Android checks the key again. */
     @Suppress("DEPRECATION") private fun ours(c: Context, f: File): Boolean { val pm = c.packageManager; val flag = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
@@ -119,9 +122,17 @@ object Updater {
             val id = p.createSession(PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply { setAppPackageName(c.packageName); setSize(apk(c).length()) })
             p.openSession(id).use { w -> w.openWrite("app", 0, apk(c).length()).use { o -> apk(c).inputStream().use { it.copyTo(o) }; w.fsync(o) }
                 w.commit(PendingIntent.getBroadcast(c, 90, Intent(c, UpdateAnswer::class.java), PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0).intentSender) }
-        } } catch (e: CancellationException) { throw e } catch (e: Exception) { state = State.Failed("Android didn't accept the update. Try again") }
+        } } catch (e: CancellationException) { throw e } catch (e: Exception) { state = State.Failed("Android didn't accept the update. Try again", true) }
     }
-    /** After an update, or when nothing is waiting, the file is only in the way. */
+    /** On start: a finished download goes on where it was, if it is still exactly that file and newer than the app. Anything else is only in the way. */
+    suspend fun resume(c: Context, mine: String = version(c), right: (File) -> Boolean = { ours(c, it) }) {
+        if (state !is State.Idle) return
+        val r = prefs(c).getString("waiting", null)?.split("\n")?.takeIf { it.size == 4 }?.let { (v, u, n, s) -> Release(v, u, n.toLongOrNull() ?: 0, s) }; val f = apk(c)
+        val good = r != null && newer(r.version, mine) && withContext(Dispatchers.IO) { runCatching { f.length() == r.bytes && sum(f) == r.sha256 && right(f) }.getOrDefault(false) }
+        if (state !is State.Idle) return
+        if (good) state = State.Install(r!!, !c.packageManager.canRequestPackageInstalls()) else { prefs(c).edit().remove("waiting").apply(); tidy(c) }
+    }
+    private fun sum(f: File) = MessageDigest.getInstance("SHA-256").let { m -> f.inputStream().use { i -> val b = ByteArray(65_536); while (true) { val k = i.read(b); if (k < 0) break; m.update(b, 0, k) } }; m.digest().joinToString("") { "%02x".format(it) } }
     fun tidy(c: Context) { if (state is State.Idle) runCatching { File(c.cacheDir, "update").deleteRecursively() } }
     fun clear(c: Context) { state = State.Idle; tidy(c); prefs(c).edit().clear().apply() }
 }
@@ -133,9 +144,9 @@ class UpdateAnswer : BroadcastReceiver() {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> (i.getParcelableExtra(Intent.EXTRA_INTENT) as? Intent)?.let { runCatching { c.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
             PackageInstaller.STATUS_SUCCESS -> Updater.state = Updater.State.Idle
             PackageInstaller.STATUS_FAILURE_ABORTED -> {} // you said no: the Install button stays
-            PackageInstaller.STATUS_FAILURE_STORAGE -> Updater.state = Updater.State.Failed("Not enough free space on the phone")
-            PackageInstaller.STATUS_FAILURE_CONFLICT, PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> Updater.state = Updater.State.Failed("This update doesn't fit the app on this phone")
-            else -> Updater.state = Updater.State.Failed("Android didn't install the update. Try again")
+            PackageInstaller.STATUS_FAILURE_STORAGE -> Updater.state = Updater.State.Failed("Not enough free space on the phone", true)
+            PackageInstaller.STATUS_FAILURE_CONFLICT, PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> Updater.state = Updater.State.Failed("This update doesn't fit the app on this phone", true)
+            else -> Updater.state = Updater.State.Failed("Android didn't install the update. Try again", true)
         }
     }
 }
@@ -173,4 +184,4 @@ internal fun UpdateCard(vm: MainViewModel) {
 
 /** On Today, only once a newer version was found. */
 @Composable
-internal fun UpdateNews(vm: MainViewModel) { val s = Updater.state; if (s is Updater.State.Ready || s is Updater.State.Loading || s is Updater.State.Install) Panel("Update") { UpdateSteps(vm) } }
+internal fun UpdateNews(vm: MainViewModel) { val s = Updater.state; if (s is Updater.State.Ready || s is Updater.State.Loading || s is Updater.State.Install || s is Updater.State.Failed && s.late) Panel("Update") { UpdateSteps(vm) } }

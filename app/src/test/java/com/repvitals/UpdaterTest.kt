@@ -42,6 +42,10 @@ class UpdaterTest {
         work { Updater.check(c, mine = "9.0.1", file = file) }; assertEquals(Updater.State.Newest, Updater.state); work { Updater.check(c, mine = "9.1", file = file) }; assertEquals("a newer app isn't sent back", Updater.State.Newest, Updater.state)
         work { Updater.check(c, mine = "1.1.21", file = file) }; val r = (Updater.state as Updater.State.Ready).r
         work { Updater.download(c, r) { true } }; assertTrue(Updater.state.toString(), Updater.state is Updater.State.Install); assertArrayEquals(apk, kept().readBytes())
+        // Android ended the app while installs were being allowed: the download is still there, unless it changed or is no longer newer.
+        Updater.state = Updater.State.Idle; work { Updater.resume(c, mine = "1.1.21") { true } }; assertEquals(r, (Updater.state as Updater.State.Install).r)
+        Updater.state = Updater.State.Idle; kept().writeBytes(apk.copyOf().also { it[5] = 99 }); work { Updater.resume(c, mine = "1.1.21") { true } }; assertEquals(Updater.State.Idle, Updater.state); assertFalse(kept().exists())
+        work { Updater.download(c, r) { true } }; Updater.state = Updater.State.Idle; work { Updater.resume(c, mine = r.version) { true } }; assertEquals("already installed", Updater.State.Idle, Updater.state); assertFalse(kept().exists())
         work { Updater.download(c, r) }; assertTrue("not an app of ours", Updater.state is Updater.State.Failed); assertFalse(kept().exists())
         for (bad in listOf(apk.copyOf(apk.size - 1), apk + 1, apk.copyOf().also { it[5] = 99 })) { Updater.open = { bad.inputStream() }; work { Updater.download(c, r) { true } }; assertTrue(Updater.state is Updater.State.Failed); assertFalse(kept().exists()) }
         Updater.open = { throw java.net.UnknownHostException() }; work { Updater.check(c) }; assertTrue((Updater.state as Updater.State.Failed).why.startsWith("No connection"))

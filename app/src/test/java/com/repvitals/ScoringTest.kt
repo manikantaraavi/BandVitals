@@ -249,7 +249,7 @@ class ScoringTest {
         val t = java.time.LocalDateTime.of(2026, 12, 22, 0, 0)
         // Falls half a point an hour for two days, is charged from 52 to 100 in two hours, then falls again.
         val p = Power((0L..48L).map { t.plusHours(it) to (76 - it / 2).toInt() } + listOf(t.plusHours(49) to 80, t.plusHours(50) to 100) + (51L..60L).map { t.plusHours(it) to (100 - (it - 50) / 2).toInt() })
-        assertEquals(12.0, p.perDay!!, .5); assertEquals(95 / p.perDay!!, p.daysLeft(95)!!, .01); assertEquals(t.plusHours(50) to 100, p.charged)
+        assertEquals(12.0, p.perDay!!, .5); assertEquals(95 / p.perDay!!, p.daysLeft(95)!!, .01); assertEquals(95 / p.perDay!! - 3, p.daysLeft(95, 3.0)!!, .01); assertTrue(p.daysLeft(12, 4.0)!! < 0); assertEquals(t.plusHours(50) to 100, p.charged)
         assertNull("too little to judge by", Power((0L..5L).map { t.plusHours(it) to 80 }).perDay)
         // Five days with half a percent an hour in the day and a tenth at night, then left on the charger at 100% for a day.
         var left = 100.0; val falling = (0L..119L).map { h -> val x = t.plusHours(h); (x to Math.round(left).toInt()).also { left -= if (x.hour in 7..21) .5 else .1 } }

@@ -24,7 +24,9 @@ class DayLogTest {
     @Test fun skippingCanBeTakenBackAndIsKept() {
         val f = File.createTempFile("daylog", ".json").apply { delete() }; val l = DayLog(f); val a = t.atTime(9, 0); val b = t.atTime(9, 40)
         l.skip(a, b); l.skip(a, b); assertEquals(1, l.data.skipped.size); assertTrue("the band's own time for it differs a little", l.isSkipped(a.minusMinutes(3), b.minusMinutes(5))); assertFalse(l.isSkipped(b, b.plusMinutes(40)))
-        l.feel(t, 2); assertEquals(l.data, DayLog(f).data); l.count(a, b); l.feel(t, 2); assertEquals(DayLog.Data(), DayLog(f).data); l.feel(t, 9); assertTrue(l.data.feel.isEmpty()); f.writeText("{x"); assertEquals(DayLog.Data(), DayLog(f).data); f.delete()
+        l.feel(t, 2); assertEquals(l.data, DayLog(f).data); l.count(a, b); l.feel(t, 2); assertEquals(DayLog.Data(), DayLog(f).data); l.feel(t, 9); assertTrue(l.data.feel.isEmpty())
+        // Marked while it was going on, then again when it was over: counting it again takes both back.
+        l.skip(a, a.plusMinutes(30)); l.skip(a, a.plusHours(2)); assertEquals(2, l.data.skipped.size); l.skip(b.plusHours(5), b.plusHours(6)); l.count(a, a.plusHours(2)); assertEquals(listOf(DayLog.Span(b.plusHours(5), b.plusHours(6))), l.data.skipped); f.writeText("{x"); assertEquals(DayLog.Data(), DayLog(f).data); f.delete()
     }
     @Test fun feelingIsComparedOnlyWithEnoughMornings() {
         val feel = (0L..7L).associate { t.minusDays(it) to if (it < 4) 5 else 1 }; fun score(d: LocalDate) = if (d > t.minusDays(4)) 80 else 40
@@ -41,6 +43,9 @@ class DayLogTest {
         c.getSystemService(android.app.AlarmManager::class.java).cancelAll(); assertEquals(0, am.scheduledAlarms.size); WakeAgain().onReceive(c, android.content.Intent(android.content.Intent.ACTION_BOOT_COMPLETED)); assertEquals(1, am.scheduledAlarms.size); assertEquals(at.plusHours(1), Wake.at)
         Wake.off(c); assertEquals(0, am.scheduledAlarms.size); assertNull(Wake.at); Wake.restore(c); assertNull(Wake.at)
         Wake.set(c, at); Wake.restore(c, at.plusHours(1)); assertNull("one that has gone by is dropped", Wake.at)
+        val told = org.robolectric.Shadows.shadowOf(c.getSystemService(android.app.NotificationManager::class.java)); assertNotNull("and you are told", told.getNotification(84))
+        Wake.set(c, at); Wake.restore(c, at.plusHours(1), tell = false); c.getSystemService(android.app.AlarmManager::class.java).cancelAll(); Wake.set(c, at); c.getSystemService(android.app.AlarmManager::class.java).cancelAll(); WakeAgain().onReceive(c, android.content.Intent(android.content.Intent.ACTION_LOCKED_BOOT_COMPLETED)); assertEquals("armed before the first unlock", 1, am.scheduledAlarms.size)
+        assertTrue("nothing left in the locked place", c.getSharedPreferences("wake", 0).all.isEmpty())
         val v = org.robolectric.Shadows.shadowOf(c.getSystemService(android.os.Vibrator::class.java)); v.setHasVibrator(true); v.setHasAmplitudeControl(true)
         Wake.set(c, at); val s = org.robolectric.Robolectric.buildService(WakeService::class.java).create(); fun send(a: String) = s.get().onStartCommand(android.content.Intent(a), 0, 1)
         send(WakeService.RING); assertTrue(Wake.ringing); assertTrue(v.isVibrating); assertNull("it rings once", Wake.at); assertNotNull(org.robolectric.Shadows.shadowOf(s.get()).lastForegroundNotification)

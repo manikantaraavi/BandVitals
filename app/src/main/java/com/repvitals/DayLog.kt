@@ -25,7 +25,8 @@ class DayLog(private val file: File) {
     fun feel(d: LocalDate, n: Int) { if (n in 1..5) put(data.copy(feel = if (data.feel[d] == n) data.feel - d else data.feel + (d to n))) }
     fun isSkipped(a: LocalDateTime, b: LocalDateTime) = data.skipped.any { it.covers(a, b) }
     fun skip(a: LocalDateTime, b: LocalDateTime) { if (a < b && !isSkipped(a, b)) put(data.copy(skipped = data.skipped + Span(a, b))) }
-    fun count(a: LocalDateTime, b: LocalDateTime) = put(data.copy(skipped = data.skipped.filterNot { it.covers(a, b) }))
+    /** Everything that touches the stretch goes, also a mark made while it was still shorter. */
+    fun count(a: LocalDateTime, b: LocalDateTime) = put(data.copy(skipped = data.skipped.filterNot { it.from < b && it.to > a }))
     fun clear() { data = Data(); file.delete() }
     private fun put(d: Data) {
         data = d; file.parentFile!!.mkdirs(); val tmp = File(file.path + ".tmp")

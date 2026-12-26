@@ -83,7 +83,7 @@ data class Saved(
     }
 }
 
-/** One private JSON file. App data is excluded from cloud backup and there is no network access. */
+/** One private JSON file. App data is excluded from cloud backup and from phone-to-phone copying. */
 class Store(context: Context) {
     private val file = File(context.filesDir, "vitals.json")
 
