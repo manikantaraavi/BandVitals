@@ -45,6 +45,12 @@ jobs:
       - uses: actions/setup-java@v6
         with: { distribution: temurin, java-version: 21 }
       - uses: gradle/actions/setup-gradle@v6
+      # Gradle's own files are kept by the step above. These are the Android copies the tests run on, which Gradle doesn't know about.
+      - uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: test-android-${{ hashFiles('app/build.gradle.kts') }}
+          restore-keys: test-android-
       # The library server sometimes answers "too many requests". A failed test is never tried again.
       - run: |
           for i in 1 2 3; do
