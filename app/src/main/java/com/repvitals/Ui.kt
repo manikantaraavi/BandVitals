@@ -102,7 +102,7 @@ private fun Screens(vm: MainViewModel) {
             Column(Modifier.padding(top = pad.calculateTopPadding()).imePadding().fillMaxSize().verticalScroll(scroll).padding(horizontal = 16.dp).padding(top = 12.dp, bottom = pad.calculateBottomPadding() + 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 if (page < 0 || profile == null) {
                     if (page >= 0) return@Column
-                    Title("Rep Vitals")
+                    Title("BandVitals")
                     Note("Recovery, effort, sleep and biological age from your Noise REP. Everything stays on this phone.")
                     ProfileForm(null) { vm.setProfile(it) }
                     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::openBackup) }
@@ -826,7 +826,7 @@ private fun BandScreen(vm: MainViewModel, p: Profile) {
     Section("Home screen widgets") {
         Note("Tap one to put it on your home screen. They update about every half hour, and whenever you use the app.")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Face.entries.forEach { f -> QuietButton(f.title) { if (!Widgets.add(context, f)) vm.message = "Hold an empty spot on your home screen, then choose Widgets and Rep Vitals" } }
+            Face.entries.forEach { f -> QuietButton(f.title) { if (!Widgets.add(context, f)) vm.message = "Hold an empty spot on your home screen, then choose Widgets and BandVitals" } }
         }
     }
     val withPermission = rememberBlePermission(vm)
@@ -839,7 +839,7 @@ private fun BandScreen(vm: MainViewModel, p: Profile) {
     }
     BackupCard(vm)
     Section("Past data", if (vm.saved.history.isEmpty()) null else "${vm.saved.history.size} days") {
-        Note("Bring in earlier days from a Rep Vitals data file.")
+        Note("Bring in earlier days from a BandVitals data file.")
         QuietButton("Import a file") { import.launch(arrayOf("application/json", "text/*", "application/octet-stream")) }
     }
     Section("Health Connect (optional)") {
@@ -870,7 +870,7 @@ private fun BandScreen(vm: MainViewModel, p: Profile) {
             r.received.toSortedMap(reverseOrder()).forEach { (d, m) -> Line(d.format(DAY), "${m.size} series", m.joinToString { REP_NAMES[it] ?: "$it" }) }
         }
         Text("App log", style = body(16, Ink, 600)); Note("What the app did and when, to find faults. It holds no readings and stays on your phone unless you save it.", Muted)
-        QuietButton("Save the log") { saveLog.launch("rep-vitals-log.txt") }
+        QuietButton("Save the log") { saveLog.launch("bandvitals-log.txt") }
         remember(vm.repStep, vm.repReport) { RepLog.lines(context).takeLast(6) }.forEach { Note(it, Muted) }
         if (vm.repUnconfirmed.isNotEmpty()) { Note("Not used in scores yet:"); vm.repUnconfirmed.forEach { Note(it) } }
     }
@@ -889,7 +889,7 @@ private fun BackupCard(vm: MainViewModel) {
         if (b.failed) Text("The last backup didn't work. The file may have been moved or deleted. Save a new one.", style = body(16, Bad, 600))
         else if (b.at == null) Note("Save everything to one file, so changing phones or removing the app loses nothing. Pick a place outside this phone, such as Google Drive, to survive a lost phone.")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            val name = "rep-vitals-backup.zip"
+            val name = "bandvitals-backup.zip"
             if (b.at == null || b.failed) MainButton("Save a backup") { save.launch(name) } else QuietButton("Save another") { save.launch(name) }
             QuietButton("Restore") { open.launch(BACKUP_TYPES) }
         }

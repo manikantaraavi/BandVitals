@@ -108,7 +108,7 @@ class Store(context: Context) {
     /** Reads an import file: {"repVitals":1, "profile":{...optional}, "days":{"2026-12-01":{"RHR":53,...}}}. */
     fun parseImport(text: String): Pair<Profile?, Days> {
         val o = JSONObject(text)
-        require(o.optInt("repVitals") == 1) { "This isn't a Rep Vitals data file" }
+        require(o.optInt("repVitals") == 1) { "This isn't a BandVitals data file" }
         val today = LocalDate.now()
         return profile(o) to days(o, "days").filterKeys { it <= today }.mapValues { (_, v) -> v.filter { (m, x) -> x in m.min..m.max } }.filterValues { it.isNotEmpty() }
     }

@@ -52,7 +52,7 @@ object Backup {
     }
 
     private fun InputStream.upTo(n: Int): ByteArray { val o = ByteArrayOutputStream(); val b = ByteArray(64 * 1024)
-        while (true) { val r = read(b); if (r < 0) return o.toByteArray(); if (o.size() + r > n) throw BackupException("That file is too large to be a Rep Vitals backup"); o.write(b, 0, r) } }
+        while (true) { val r = read(b); if (r < 0) return o.toByteArray(); if (o.size() + r > n) throw BackupException("That file is too large to be a BandVitals backup"); o.write(b, 0, r) } }
     private fun unpack(b: ByteArray): Map<String, ByteArray> { val m = mutableMapOf<String, ByteArray>(); var left = LIMIT
         try { ZipInputStream(ByteArrayInputStream(b)).use { z -> while (true) { val e = z.nextEntry ?: break
             // Only names this app writes: nothing in a file may choose where it lands.
@@ -64,8 +64,8 @@ object Backup {
     /** Looks at a backup without changing anything. */
     fun check(b: ByteArray): Info = look(unpack(b)).first
     private fun look(m: Map<String, ByteArray>): Pair<Info, JSONObject> {
-        val head = runCatching { JSONObject(m.getValue("backup.json").decodeToString()) }.getOrNull()?.takeIf { it.optString("app") == "rep-vitals" } ?: throw BackupException("That isn't a Rep Vitals backup")
-        if (head.optInt("version") > VERSION) throw BackupException("That backup is from a newer Rep Vitals. Update the app first.")
+        val head = runCatching { JSONObject(m.getValue("backup.json").decodeToString()) }.getOrNull()?.takeIf { it.optString("app") == "rep-vitals" } ?: throw BackupException("That isn't a BandVitals backup")
+        if (head.optInt("version") > VERSION) throw BackupException("That backup is from a newer BandVitals. Update the app first.")
         val o = m["vitals.json"]?.let { Store.parse(it.decodeToString()) }
         if (o == null || o.failed || o.skipped > 0) throw BackupException("That backup is damaged or incomplete")
         return Info(runCatching { LocalDate.parse(head.getString("made")) }.getOrNull(), o.saved.merged().count { it.value.isNotEmpty() }) to head

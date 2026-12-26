@@ -1,4 +1,4 @@
-# Rep Vitals
+# BandVitals
 
 An Android app that reads a Noise REP fitness band directly over Bluetooth and shows recovery, sleep, naps, effort, steps, a biological age estimate and more. It is made for personal use and isn't linked to Noise.
 
@@ -12,9 +12,9 @@ Get one file from **Releases**:
 
 | File | For |
 |---|---|
-| `RepVitals-arm64.apk` | Nearly every phone from 2017 on. Start here. |
-| `RepVitals-older-32bit.apk` | Older 32-bit phones |
-| `RepVitals-universal.apk` | Any phone, but the largest file. Use it if the others don't install. |
+| `BandVitals-arm64.apk` | Nearly every phone from 2017 on. Start here. |
+| `BandVitals-older-32bit.apk` | Older 32-bit phones |
+| `BandVitals-universal.apk` | Any phone, but the largest file. Use it if the others don't install. |
 
 It needs Android 8 or newer. Android asks you to allow installs from your browser or file app the first time.
 
