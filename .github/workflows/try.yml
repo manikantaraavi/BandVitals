@@ -1,0 +1,25 @@
+# Tests work in progress on GitHub's computers, so nobody's own has to. It publishes nothing.
+# Start it with: git push origin HEAD:try --force
+name: Try
+on:
+  push:
+    branches: [try]
+permissions:
+  contents: read
+concurrency:
+  group: try
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@v6
+        with: { cache-read-only: false }
+      - run: ./gradlew :app:testDebugUnitTest :app:lintVitalRelease --continue
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: result, path: "app/build/screens\napp/build/test-results/testDebugUnitTest/*.xml", retention-days: 3 }
