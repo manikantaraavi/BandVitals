@@ -7,10 +7,10 @@ android {
     compileSdk { version = release(36) { minorApiLevel = 1 } }
     defaultConfig {
         applicationId = "com.repvitals"
-        minSdk = 28
+        minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
     buildTypes {
         release {
@@ -18,10 +18,14 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
     }
+    // Three files: 64-bit phones (nearly all since 2017), older 32-bit phones, and one that runs on every phone.
+    splits { abi { isEnable = true; reset(); include("arm64-v8a", "armeabi-v7a"); isUniversalApk = true } }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    // The AI engine's code is large, so it is packed: smaller downloads, unpacked once at install.
+    packaging { jniLibs { useLegacyPackaging = true } }
     buildFeatures { compose = true }
     testOptions { unitTests { isIncludeAndroidResources = true; all { it.maxParallelForks = 3; it.setForkEvery(1) } } }
 }
@@ -34,6 +38,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4")
     implementation("androidx.health.connect:connect-client:1.1.0")
     implementation("com.google.mlkit:genai-prompt:1.0.0")
+    // Runs a text model that the user picks as a file, on 64-bit phones. It never downloads anything.
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.21.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.16")
     testImplementation("androidx.test:core:1.6.1")

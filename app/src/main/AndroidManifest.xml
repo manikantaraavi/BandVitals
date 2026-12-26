@@ -56,6 +56,9 @@
         <service android:name=".RepJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".LiveService" android:exported="false" android:foregroundServiceType="connectedDevice" android:stopWithTask="true" />
         <receiver android:name=".CoachAlarm" android:exported="false" />
+        <receiver android:name=".NudgeAlarm" android:exported="false" />
+        <!-- A model that is too much for the phone ends only this process. -->
+        <service android:name=".ModelService" android:exported="false" android:process=":model" />
         <receiver android:name=".DayWidget" android:exported="false" android:label="Today">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_day" />

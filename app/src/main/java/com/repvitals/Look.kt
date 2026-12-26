@@ -11,6 +11,7 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -211,6 +212,12 @@ fun <T> Pills(items: List<T>, picked: T?, name: (T) -> String, pick: (T) -> Unit
             Box(Modifier.heightIn(min = 48.dp).then(if (on) Modifier.clip(CircleShape).background(Ink) else Modifier.clip(CircleShape).border(1.dp, Rule, CircleShape))
                 .selectable(on, role = Role.RadioButton) { pick(i) }.padding(horizontal = 18.dp, vertical = 12.dp), Alignment.Center) { Text(name(i), style = body(15, if (on) Paper else Soft, 500)) } }
     }
+
+/** One of several that can be on together. It looks like a pill in [Pills], and says "checkbox" to a screen reader. */
+@Composable
+fun Choice(text: String, on: Boolean, change: () -> Unit) =
+    Box(Modifier.heightIn(min = 48.dp).then(if (on) Modifier.clip(CircleShape).background(Ink) else Modifier.clip(CircleShape).border(1.dp, Rule, CircleShape))
+        .toggleable(on, role = Role.Checkbox) { change() }.padding(horizontal = 18.dp, vertical = 12.dp), Alignment.Center) { Text(text, style = body(15, if (on) Paper else Soft, 500)) }
 
 // ---- The small parts, in the same material -------------------------------------------------
 

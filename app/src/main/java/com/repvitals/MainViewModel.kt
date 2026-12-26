@@ -81,7 +81,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (old != null) return
         viewModelScope.launch {
             // Any problem with the model just leaves the plain note in place.
-            val text = try { noteBusy = "Writing…"; Coach.write(facts, slot) { noteBusy = "Getting your phone's AI model ready…" } }
+            val text = try { noteBusy = "Writing…"; Coach.write(getApplication(), facts, slot) { noteBusy = "Getting your phone's AI model ready…" } }
                 catch (e: CancellationException) { throw e } catch (e: Throwable) { null } finally { noteBusy = null }
             if (text != null && facts == noteFacts) { Coach.save(getApplication(), facts, text); note = text to true }
         }
@@ -121,7 +121,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val healthAvailable = runCatching { health.available() }.getOrDefault(false)
 
     init {
-        Goals.load(app)
+        Goals.load(app); Cards.load(app)
         try {
             val o = store.open()
             if (o.failed || o.skipped > 0) RepLog.add(app, RepLog.What.FILE_SET_ASIDE, "lost" to o.failed, "parts" to o.skipped)
@@ -143,6 +143,52 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         catch (e: Exception) { RepLog.fault(getApplication(), RepLog.What.DECODE_FAILED, e); message = "Couldn't work out the band's readings" }
     }
     val water = Water(app)
+    val journal = Journal(app)
+
+    // ---- Gym -----------------------------------------------------------------------------
+    var gym by mutableStateOf<Gym?>(null); private set
+    /** Now, for the rest clock. It only ticks during a gym session. */
+    var gymNow by mutableStateOf(0L); private set
+    private var gymJob: Job? = null
+    /** The pulse as far as it can be trusted right now. */
+    val gymPulse get() = (repBpm.takeIf { repPulse != PulseCheck.State.STUCK } ?: ble.state.value.bpm)
+    fun gymCalm() = LocalDate.now().let { d -> saved.profile?.let { Gym.calm(Insights.restFor(days, d), it.maxHr(d)) } ?: 110 }
+    fun startGym(rest: Int) {
+        if (gym?.over == null && gym != null) return
+        gymNow = System.currentTimeMillis(); gym = Gym(rest, gymNow); if (!live.running) startLive()
+        gymJob?.cancel(); gymJob = viewModelScope.launch { while (true) { delay(500); gymTick() } }
+    }
+    private fun gymTick() {
+        gymNow = System.currentTimeMillis(); val g = (gym ?: return).beat(gymPulse); if (g != gym) gym = g
+        if (!g.told && g.state(gymNow, gymPulse, gymCalm()) == Gym.State.READY) { gym = g.copy(told = true); LiveService.ready(getApplication(), g.sets + 1) }
+    }
+    fun gymSet() { val now = System.currentTimeMillis(); gymNow = now; gym = gym?.let { if (it.restFrom == null) it.setDone(now, gymPulse) else it.startSet(now) } }
+    fun gymNext() { gym = gym?.nextExercise(System.currentTimeMillis()) }
+    fun finishGym() { gymJob?.cancel(); gym = gym?.finish(System.currentTimeMillis()); if (live.running) stopLive() }
+    fun closeGym() { gymJob?.cancel(); gym = null }
+
+    // ---- A model you pick yourself -------------------------------------------------------
+    var modelName by mutableStateOf(LocalAi.name(app)); private set
+    var modelBusy by mutableStateOf<String?>(null); private set
+    var modelProgress by mutableStateOf<Float?>(null); private set
+    fun takeModel(uri: android.net.Uri) { if (modelBusy != null) return; val c = getApplication<Application>(); modelBusy = "Copying the model…"; modelProgress = 0f
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    var name = "Your model"; var size = 0L
+                    c.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE), null, null, null)?.use { q -> if (q.moveToFirst()) { q.getString(0)?.let { name = it }; if (!q.isNull(1)) size = q.getLong(1) } }
+                    LocalAi.take(c, uri, name.removeSuffix(".litertlm"), size) { modelProgress = it }
+                }
+                modelName = LocalAi.name(c); tryModel()
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { message = (e as? IllegalArgumentException)?.message ?: "Couldn't copy the model" }
+            finally { modelBusy = null; modelProgress = null }
+        } }
+    /** One short run, so you know at once whether this phone copes. */
+    private suspend fun tryModel() { val c = getApplication<Application>(); LocalAi.retry(c); modelProgress = null; modelBusy = "Trying it out. The first time can take a minute…"
+        val ok = LocalAi.ask(c, "Write one short, friendly sentence that wishes someone a good day.", 180_000) != null
+        message = if (ok) "The model works on this phone" else "This phone couldn't run the model. Try a smaller one."; if (ok) { noteFacts = emptyList(); Coach.forget(c) } }
+    fun testModel() { if (modelBusy == null) viewModelScope.launch { try { tryModel() } finally { modelBusy = null } } }
+    fun removeModel() { LocalAi.clear(getApplication()); modelName = null; message = "Model removed" }
     private suspend fun decodeNow() {
         val profile = saved.profile ?: return
         val decoded = withContext(Dispatchers.Default) {
@@ -168,6 +214,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (saved.profile != profile) return // changed or deleted meanwhile
         repUnconfirmed = decoded.first; lastRead = repRaw.lastRead()
         update(saved.with(decoded.second, decoded.third, timedReady)); refreshWidgets(); refreshBackup()
+        runCatching { Nudge.plan(getApplication(), days, profile) }
     }
 
     private fun onBeat(bpm: Int, rr: List<Double>) {
@@ -360,7 +407,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         discardLive()
     }
 
-    fun deleteAll() { extras = Extras(); battery = null; batteryAt = null; power = Power(emptyList()); naps = emptyList(); Calibrate.clear(getApplication()); bandJob?.cancel(); syncJob?.cancel(); lastRead = null; Coach.clear(getApplication()); note = null; noteFacts = emptyList(); RepJob.cancel(getApplication()); ble.close(); stopRepLive(); repRaw.clear(); phoneSteps.clear(); timedSteps = emptyList(); pulse = emptyMap(); trace = emptyList(); repReport = null; repUnconfirmed = emptyList(); discardLive(); sources = emptyList(); water.clear(); Backup.clear(getApplication()); showBackup(); Goals.clear(getApplication()); RepLog.clear(getApplication()); update(Saved()); store.deleteCopies() }
+    fun deleteAll() { extras = Extras(); battery = null; batteryAt = null; power = Power(emptyList()); naps = emptyList(); Calibrate.clear(getApplication()); bandJob?.cancel(); syncJob?.cancel(); lastRead = null; Coach.clear(getApplication()); note = null; noteFacts = emptyList(); RepJob.cancel(getApplication()); ble.close(); stopRepLive(); repRaw.clear(); phoneSteps.clear(); timedSteps = emptyList(); pulse = emptyMap(); trace = emptyList(); repReport = null; repUnconfirmed = emptyList(); discardLive(); sources = emptyList(); water.clear(); journal.clear(); closeGym(); LocalAi.clear(getApplication()); modelName = null; Nudge.clear(getApplication()); Cards.reset(getApplication()); Backup.clear(getApplication()); showBackup(); Goals.clear(getApplication()); RepLog.clear(getApplication()); update(Saved()); store.deleteCopies() }
     // ---- Backup --------------------------------------------------------------------------
     /** [auto]: the app refreshes the file by itself. */
     class BackupState(val at: Long?, val auto: Boolean, val failed: Boolean, val undo: Boolean)
@@ -402,7 +449,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             RepJob.cancel(c); liveJob?.cancelAndJoin(); bandJob?.cancelAndJoin(); syncJob?.cancelAndJoin()
             withContext(Dispatchers.IO) { work(c) }; RepLog.add(c, RepLog.What.RESTORED); message = done
         } catch (e: CancellationException) { throw e } catch (e: Exception) { RepLog.fault(c, RepLog.What.BACKUP_FAILED, e); message = words(e, "Couldn't restore. Your data was not changed.") }
-        apply(withContext(Dispatchers.IO) { store.open() }.saved); water.load(); Goals.load(c); note = null; noteFacts = emptyList(); extras = Extras(); naps = emptyList(); pulse = emptyMap()
+        apply(withContext(Dispatchers.IO) { store.open() }.saved); water.load(); journal.load(); Goals.load(c); Cards.load(c); note = null; noteFacts = emptyList(); extras = Extras(); naps = emptyList(); pulse = emptyMap()
         looks.getString("mode", null)?.let { m -> Mode.entries.firstOrNull { it.name == m } }?.let { mode = it }
         if (saved.profile != null) { RepJob.schedule(c); decodeBand(); sync() }
         showBackup(); refreshWidgets()

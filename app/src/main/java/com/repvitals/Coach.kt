@@ -60,19 +60,35 @@ object Coach {
     }
 
     private val NUMBER = Regex("\\d+(?:[.:,]\\d+)*")
-    /** The model may only repeat numbers it was given, and must stay away from medical talk. */
+    private val MEASURED = Regex("(\\d+(?:[.:,]\\d+)*)\\s*(%|[A-Za-z]+)")
+    /** Numbers written as words can't be checked, so they aren't taken. */
+    private val SPELLED = Regex("\\b(ten|eleven|twelve|\\w+teen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand)\\b", RegexOption.IGNORE_CASE)
+    private val UNITS = mapOf("h" to "h", "hour" to "h", "hours" to "h", "hr" to "h", "hrs" to "h", "min" to "min", "mins" to "min", "minute" to "min", "minutes" to "min", "%" to "%", "percent" to "%", "bpm" to "bpm", "beats" to "bpm",
+        "ms" to "ms", "step" to "steps", "steps" to "steps", "point" to "points", "points" to "points", "am" to "am", "pm" to "pm", "night" to "nights", "nights" to "nights", "day" to "days", "days" to "days", "week" to "weeks", "weeks" to "weeks")
+    /**
+     * The model may only repeat numbers it was given, each with the unit it was given: small models like to turn a sleep score of 71 into
+     * "71 hours". It must speak to you, not as you, and stay away from medical talk.
+     */
     fun acceptable(text: String, facts: List<String>): Boolean {
         fun nums(s: String) = NUMBER.findAll(s).map { it.value.replace(",", "") }.toSet()
-        return text.length in 30..600 && nums(facts.joinToString(" ")).containsAll(nums(text)) &&
+        fun units(s: String) = MEASURED.findAll(s).mapNotNull { m -> UNITS[m.groupValues[2].lowercase()]?.let { m.groupValues[1].replace(",", "") to it } }.toSet()
+        val all = facts.joinToString(" ")
+        return text.length in 30..600 && nums(all).containsAll(nums(text)) && units(all).containsAll(units(text)) && !SPELLED.containsMatchIn(text) && !Regex("\\b(I|I'm|I've|my|me)\\b").containsMatchIn(text.replace('’', '\'')) &&
             listOf("doctor", "diagnos", "disease", "illness", "medical", "medication", "disorder", "infection").none { text.contains(it, ignoreCase = true) }
     }
 
     fun prompt(facts: List<String>, slot: Slot) = "You write a short " + (if (slot == Slot.MORNING) "good-morning" else "evening") + " note in a fitness app.\n" +
         "Facts:\n" + facts.joinToString("\n") { "- $it" } + "\n\nWrite 2 or 3 short, warm, simple sentences to the person, then one practical tip for " + (if (slot == Slot.MORNING) "today" else "tonight") + ". " +
-        "Use only these facts. Do not add any other numbers. Do not mention health conditions, causes or medicine. Plain text, no headings, no emoji."
+        "Use only these facts. Do not add any other numbers, and write numbers as digits exactly as given. Do not mention health conditions, causes or medicine. Plain text, no headings, no emoji."
 
-    /** Null when the phone's model isn't available or its answer isn't safe to show. Only allowed while the app is open. */
-    suspend fun write(facts: List<String>, slot: Slot, busy: () -> Unit): String? {
+    /** The phone's own model first, then one you picked. Null when neither gives an answer that is safe to show. Only while the app is open. */
+    suspend fun write(c: Context, facts: List<String>, slot: Slot, busy: () -> Unit): String? =
+        (try { nano(facts, slot, busy) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Throwable) { null })
+            ?: LocalAi.ask(c, prompt(facts, slot))?.takeIf { acceptable(it, facts) }
+    /** Whether this phone comes with Gemini Nano: true, false, or null when it could be fetched by the phone. */
+    suspend fun nanoReady(): Boolean? = try { Generation.getClient().let { m -> try { when (m.checkStatus()) { FeatureStatus.AVAILABLE -> true; FeatureStatus.DOWNLOADABLE, FeatureStatus.DOWNLOADING -> null; else -> false } } finally { m.close() } } }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Throwable) { false }
+    private suspend fun nano(facts: List<String>, slot: Slot, busy: () -> Unit): String? {
         val model = Generation.getClient()
         try {
             when (model.checkStatus()) {
@@ -90,6 +106,7 @@ object Coach {
     /** Keyed by the facts, so a new reading gets a new note. */
     fun saved(c: Context, facts: List<String>): String? = prefs(c).let { if (it.getInt("facts", 0) == facts.hashCode()) it.getString("text", null) else null }
     fun save(c: Context, facts: List<String>, text: String) = prefs(c).edit().putInt("facts", facts.hashCode()).putString("text", text).apply()
+    fun forget(c: Context) = prefs(c).edit().remove("facts").remove("text").apply()
     fun clear(c: Context) { prefs(c).edit().clear().apply(); alarms(c).let { am -> Slot.entries.forEach { am.cancel(intent(c, it)) } } }
 
     fun allowed(c: Context) = Build.VERSION.SDK_INT < 33 || c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
@@ -97,7 +114,7 @@ object Coach {
     /** Once per slot per day. */
     fun notify(c: Context, days: Days, p: Profile, slot: Slot, date: LocalDate = LocalDate.now(), battery: Int? = null) {
         if (!allowed(c) || prefs(c).getString("sent_$slot", null) == date.toString()) return
-        val low = battery?.takeIf { slot == Slot.EVENING && it <= 25 }?.let { "Your band's battery is at $it%. Charge it before bed." }
+        val low = battery?.takeIf { slot == Slot.EVENING && it <= 25 && Nudge.sent(c, Nudge.Kind.CHARGE) != date.toString() }?.let { "Your band's battery is at $it%. Charge it before bed." }
         Goals.load(c)
         val facts = (listOfNotNull(low) + facts(days, p, date, slot).take(3)).ifEmpty { return } // the battery line must not push out the bedtime
         val nm = c.getSystemService(NotificationManager::class.java)

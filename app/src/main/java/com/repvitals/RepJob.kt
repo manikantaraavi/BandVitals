@@ -32,12 +32,22 @@ class RepJob : JobService() {
                     withTimeoutOrNull(if (alarm) 50_000L else 4 * 60_000L) { RepBand(this@RepJob).sync(saved.bandAddress, RepRaw(this@RepJob), search = false, all = false) {} }
             }
             runCatching { PhoneSteps(this@RepJob).sample() }
+            if (isActive) runCatching { remind() }
             if (isActive) runCatching { note() }
             if (isActive) runCatching { Widgets.refresh(this@RepJob) }
             RepLog.add(this@RepJob, RepLog.What.JOB_END, "alarm" to alarm)
             if (isActive) jobFinished(params, false)
         }
         return true
+    }
+    /** Tonight's reminders, worked out from the newest readings each evening hour. */
+    private fun remind() {
+        val now = java.time.LocalDateTime.now(); if (now.hour !in 17..23) return
+        val saved = Store(this).load(); val p = saved.profile ?: return
+        val raw = RepRaw(this); val from = now.toLocalDate().minusDays(30); val all = raw.load(from.minusDays(1))
+        val days = saved.with(Calibrate.days(this, all, saved, from).first, PhoneDays(emptyMap(), emptyMap()), false).merged()
+        Nudge.plan(this, days, p, now)
+        raw.batteryLog().lastOrNull()?.takeIf { it.second.charge != 1 && it.second.charge != 3 && it.first > System.currentTimeMillis() - 3 * 3_600_000 }?.let { Nudge.charge(this, it.second.percent, Power.of(all, raw).perDay, Insights.tonight(days, p.sleepNeedH, now.toLocalDate()).wake, now) }
     }
     /** The morning note goes out once last night is over and read, whichever read finds it. Nothing is saved here: only the open app writes readings. */
     private fun note() {

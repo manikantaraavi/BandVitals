@@ -22,7 +22,7 @@ object Backup {
     private const val LIMIT = 80 * 1024 * 1024
     private const val VERSION = 1
     private val RAW = Regex("rep_raw/[A-Za-z0-9_-]+(\\.[a-z]+)?")
-    private val FIXED = setOf("backup.json", "vitals.json", "water.json", "settings.json")
+    private val FIXED = setOf("backup.json", "vitals.json", "water.json", "journal.json", "settings.json")
     class Info(val made: LocalDate?, val days: Int)
 
     /** The phone's own step counter is left out: it means nothing on another phone, and the steps it gave are already saved. */
@@ -37,6 +37,7 @@ object Backup {
             put("backup.json", JSONObject().put("app", "rep-vitals").put("version", VERSION).put("made", LocalDate.now().toString()).put("times", times).toString().toByteArray())
             put("vitals.json", vitals.readBytes()); put("settings.json", settings(c).toString().toByteArray())
             File(c.filesDir, "user/water.json").takeIf { it.exists() }?.let { put("water.json", it.readBytes()) }
+            File(c.filesDir, "user/journal.json").takeIf { it.exists() }?.let { put("journal.json", it.readBytes()) }
             held.forEach { put("rep_raw/${it.first}", it.second, it.third) }
         }
         return out.toByteArray()
@@ -46,6 +47,8 @@ object Backup {
         c.getSharedPreferences("goals", 0).let { p -> for (k in listOf("steps", "water")) if (p.contains(k)) put(k, p.getInt(k, 0)) }
         c.getSharedPreferences("calibration", 0).let { p -> if (p.contains("rhr")) put("rhr", p.getFloat("rhr", 0f).toDouble()); if (p.contains("hrv")) put("hrv", p.getInt("hrv", -1)) }
         c.getSharedPreferences("look", 0).getString("mode", null)?.let { put("mode", it) }
+        c.getSharedPreferences("cards", 0).let { p -> for (k in listOf("order", "folded")) p.getString(k, null)?.let { put("cards_$k", it) } }
+        c.getSharedPreferences("nudges", 0).let { p -> for (k in Nudge.Kind.entries) if (p.contains(k.name)) put("nudge_${k.name}", p.getBoolean(k.name, true)) }
     }
 
     private fun InputStream.upTo(n: Int): ByteArray { val o = ByteArrayOutputStream(); val b = ByteArray(64 * 1024)
@@ -79,7 +82,7 @@ object Backup {
     }
     /** If the phone went off in the middle of a restore, puts the old files back. Runs before anything is read. */
     fun repair(c: Context) { val aside = File(c.filesDir, "restore_old"); if (!aside.exists()) return
-        runCatching { listOf("rep_raw", "user/water.json", "vitals.json").forEachIndexed { i, n -> val old = File(aside, "$i"); val live = File(c.filesDir, n)
+        runCatching { listOf("rep_raw", "user/water.json", "vitals.json", "user/journal.json").forEachIndexed { i, n -> val old = File(aside, "$i"); val live = File(c.filesDir, n)
             if (old.exists()) { live.deleteRecursively(); Files.move(old.toPath(), live.toPath()) } }; aside.deleteRecursively(); File(c.filesDir, "restore_tmp").deleteRecursively() } }
     private fun replace(c: Context, b: ByteArray) {
         val m = unpack(b); val (_, head) = look(m); val times = head.optJSONObject("times") ?: JSONObject(); val now = System.currentTimeMillis()
@@ -87,9 +90,11 @@ object Backup {
         val stage = File(c.filesDir, "restore_tmp"); stage.deleteRecursively(); val raw = File(stage, "rep_raw").apply { mkdirs() }
         m.filterKeys(RAW::matches).forEach { (n, v) -> val f = File(raw, n.substringAfter('/')); f.writeBytes(v); times.optLong(f.name).takeIf { it in 1..now }?.let(f::setLastModified) }
         val vitals = File(stage, "vitals.json").apply { writeBytes(m.getValue("vitals.json")) }; val water = m["water.json"]?.let { w -> File(stage, "water.json").apply { writeBytes(w) } }
+        // A journal that can't be read must not take the place of a good one.
+        val journal = m["journal.json"]?.takeIf { runCatching { Journal.parse(it.decodeToString()) }.isSuccess }?.let { w -> File(stage, "journal.json").apply { writeBytes(w) } }
         // The old files are moved aside, not deleted, until all the new ones are in place. Any failure puts them back.
         val aside = File(c.filesDir, "restore_old"); aside.deleteRecursively(); aside.mkdirs(); val moved = mutableListOf<Pair<File, File>>()
-        val swaps = listOf(raw to File(c.filesDir, "rep_raw"), water to File(c.filesDir, "user/water.json"), vitals to File(c.filesDir, "vitals.json"))
+        val swaps = listOf(raw to File(c.filesDir, "rep_raw"), water to File(c.filesDir, "user/water.json"), vitals to File(c.filesDir, "vitals.json"), journal to File(c.filesDir, "user/journal.json"))
         try {
             swaps.forEachIndexed { i, (new, live) ->
                 live.parentFile!!.mkdirs(); val old = File(aside, "$i"); if (live.exists()) Files.move(live.toPath(), old.toPath()); moved += old to live
@@ -104,6 +109,8 @@ object Backup {
         c.getSharedPreferences("goals", 0).edit().clear().apply { for (k in listOf("steps", "water")) if (s.has(k)) putInt(k, s.optInt(k).coerceIn(500, 50_000)) }.apply()
         c.getSharedPreferences("calibration", 0).edit().clear().apply { if (s.has("rhr")) putFloat("rhr", s.optDouble("rhr", 0.0).toFloat()); if (s.has("hrv")) putInt("hrv", s.optInt("hrv", -1)) }.apply()
         s.optString("mode").takeIf { x -> Mode.entries.any { it.name == x } }?.let { c.getSharedPreferences("look", 0).edit().putString("mode", it).apply() }
+        c.getSharedPreferences("cards", 0).edit().clear().apply { for (k in listOf("order", "folded")) if (s.has("cards_$k")) putString(k, s.optString("cards_$k").take(400)) }.apply()
+        c.getSharedPreferences("nudges", 0).edit().apply { for (k in Nudge.Kind.entries) if (s.has("nudge_${k.name}")) putBoolean(k.name, s.optBoolean("nudge_${k.name}", true)) else remove(k.name) }.apply()
     }
 
     // ---- The file you chose --------------------------------------------------------------

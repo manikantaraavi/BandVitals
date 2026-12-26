@@ -182,6 +182,10 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
     val days = vm.days; val day = days[date].orEmpty()
     LaunchedEffect(editing) { scroll.scrollTo(0) }
     BackHandler(editing) { editing = false }
+    var arranging by remember { mutableStateOf(false) }
+    LaunchedEffect(arranging) { scroll.scrollTo(0) }
+    BackHandler(arranging) { arranging = false }
+    if (arranging) { ArrangeCards { arranging = false }; return }
     if (editing) {
         ManualForm(date, vm.saved.manual[date].orEmpty(), day, { editing = false }) { vm.setManual(date, it + vm.saved.manual[date].orEmpty().filterKeys { m -> m == Metric.NAP }); editing = false }
         return
@@ -233,68 +237,89 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
         if (!stuck) LiveTrace(vm.trace, 72)
     } }
 
-    if (date == today && days.isNotEmpty()) { TonightCard(days, p, date); NoteCard(vm) }
-
     val bins = vm.pulse[date]; val eve = vm.pulse[date.minusDays(1)]
-    if (bins != null || eve != null) Panel {
-        val now = java.time.LocalTime.now()
-        Text(if (date == today) "Your heart rate since last evening" else "Your heart rate that day", Modifier.semantics { heading() }, style = display(20, weight = 500))
-        DayStrap(date, eve, bins, day[Metric.BED], day[Metric.WAKE], p.maxHr(date), if (date == today) now.hour + now.minute / 60.0 else null)
-        bins?.let { b -> Findings.gaps(b, date < today && vm.pulse.keys.any { it > date }).sortedByDescending { it.last - it.first }.take(2).sortedBy { it.first }.takeIf { it.isNotEmpty() }?.let { g ->
-            Note("No pulse recorded " + g.joinToString(" or ") { "${clock(it.first / 12.0)} to ${clock(it.last / 12.0)}" } + ".", Muted) } }
-    }
-    val corners = remember(days, date, p) { shape(days, p, date) }
-    if (corners.size >= 3) Panel("Your day's shape") { Radar(corners, Tone.RECOVERY); Note(if (corners.all { it.third != null }) "Filled: this day. Dashed: your average over the 7 days before." else "Each corner is a score out of 100.", Muted) }
-
-    WaterCard(vm, date)
-
-    Panel {
-        val age = remember(days, p, date) { Scoring.bioAge(days, p, date) }
-        Level("Biological age", age?.let { ageWords(it) } ?: if (p.age(date) < 18) "Only from age 18" else "Needs more days of readings", age?.biological?.f(0), { open(3) })
-    }
-
-    val vitals = listOf(Metric.HRV, Metric.RHR, Metric.RESP, Metric.SPO2, Metric.SKIN_TEMP).filter { it in day }
-    if (vitals.isNotEmpty()) Panel("Your body last night") {
-        var opened by rememberSaveable(date) { mutableStateOf<Metric?>(null) }
-        val known = vitals.mapNotNull { m -> Insights.usual(days, m, date)?.let { u -> m to (day.getValue(m).let { v -> if (v < u.start) "below" else if (v > u.endInclusive && m != Metric.SPO2) "above" else null }) } }
-        if (known.size >= 2) { val odd = known.filter { it.second != null }
-            Text(if (odd.isEmpty()) "All ${known.size} in your usual range" else "${known.size - odd.size} of ${known.size} in your usual range. " + odd.joinToString(", ") { (m, w) -> "${m.label.substringBefore(" (")} is $w" } + ".", style = body(17, Ink, 600)) }
-        vitals.forEach { m ->
-            val u = Insights.usual(days, m, date); val v = day.getValue(m)
-            val part = recovery?.parts?.firstOrNull { it.name == when (m) { Metric.HRV -> "HRV"; Metric.RHR -> "Resting HR"; Metric.RESP -> "Breathing"; else -> "" } }
-            Reading(days, m, v, date, u, when {
-                u == null -> "Learning your usual"
-                v > u.endInclusive && m != Metric.SPO2 -> "Above your usual"
-                v < u.start -> "Below your usual"
-                else -> "In your usual range"
-            } + when { part == null -> ""; part.score >= 67 -> ", helping recovery"; part.score < 40 -> ", holding recovery back"; else -> "" }, opened == m) { opened = if (opened == m) null else m }
+    val effects = remember(days, vm.journal.days, p) { Journal.effects(vm.journal.days) { Scoring.sleep(days, it, p.sleepNeedH)?.value } }
+    val story = remember(days, p, today, effects) { Story.of(days, p, today, effects) }
+    @Composable fun show(card: Card) { when (card) {
+        Card.TONIGHT -> if (date == today && days.isNotEmpty()) TonightCard(days, p, date)
+        Card.NOTE -> if (date == today && days.isNotEmpty()) NoteCard(vm)
+        Card.STORY -> if (date == today && story != null) StoryCard(story)
+        Card.JOURNAL -> JournalCard(vm, date, effects)
+        Card.WATER -> WaterCard(vm, date)
+        Card.WEEK -> {
+            if ((0L..6L).any { scores[date.minusDays(it)] != null }) Panel("Recovery this week") { WeekFaders((6L downTo 0L).map { date.minusDays(it) }.map { it to scores[it]?.value }, date, Tone.RECOVERY) { vm.date = it } }
         }
-        if (vitals.any { Insights.usual(days, it, date) != null }) Note("The coloured stretch is your usual range. Tap a reading to see its last 30 days.", Muted)
-    }
-
-    val asks = remember(days, date, p, bins) { Findings.questions(days, p, date, bins) }
-    if (asks.isNotEmpty()) Section("Ask your data") {
-        var asked by remember(date) { mutableStateOf<String?>(null) }
-        Pills(asks.map { it.first }, asked, { it }) { asked = if (asked == it) null else it }
-        var last by remember(date) { mutableStateOf<String?>(null) }
-        LaunchedEffect(asked) { if (asked != null) last = asked }
-        // The old answer stays while it folds away.
-        Unfold(asked != null) { asks.firstOrNull { it.first == (asked ?: last) }?.let { (q, answer) -> Column(Modifier.fillMaxWidth().animateContentSize(tween(OPEN_MS)), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(answer, style = body(18, Ink))
-            // The answer's own evidence, drawn under it.
-            when (q) {
-                "Why this recovery?" -> recovery?.parts?.forEach { Line(it.name, if (it.score >= 67) "Helping" else if (it.score >= 40) "Usual" else "Holding back", it.detail) }
-                "Why this sleep score?" -> sleep?.parts?.forEach { Line(it.name, "${it.impact.f(0)} of ${it.of}", it.detail) }
-                "Is my heart rate usual?" -> MonthTrend(days, Metric.RHR, date, Insights.usual(days, Metric.RHR, date))
-                "How much do I walk?" -> StepsChart(days, vm.saved::fromPhone, date, STEP_GOAL)
-                "When did my heart beat fastest?" -> if (bins != null) PulseChart(bins)
-                "My best night this month?", "Do I sleep more at weekends?" -> SleepSchedule(days, date)
+        Card.HEART -> {
+            if (bins != null || eve != null) Panel {
+                val now = java.time.LocalTime.now()
+                Text(if (date == today) "Your heart rate since last evening" else "Your heart rate that day", Modifier.semantics { heading() }, style = display(20, weight = 500))
+                DayStrap(date, eve, bins, day[Metric.BED], day[Metric.WAKE], p.maxHr(date), if (date == today) now.hour + now.minute / 60.0 else null)
+                bins?.let { b -> Findings.gaps(b, date < today && vm.pulse.keys.any { it > date }).sortedByDescending { it.last - it.first }.take(2).sortedBy { it.first }.takeIf { it.isNotEmpty() }?.let { g ->
+                    Note("No pulse recorded " + g.joinToString(" or ") { "${clock(it.first / 12.0)} to ${clock(it.last / 12.0)}" } + ".", Muted) } }
             }
-        } } }
+        }
+        Card.SHAPE -> {
+            val corners = remember(days, date, p) { shape(days, p, date) }
+            if (corners.size >= 3) Panel("Your day's shape") { Radar(corners, Tone.RECOVERY); Note(if (corners.all { it.third != null }) "Filled: this day. Dashed: your average over the 7 days before." else "Each corner is a score out of 100.", Muted) }
+        }
+        Card.AGE -> {
+            Panel {
+                val age = remember(days, p, date) { Scoring.bioAge(days, p, date) }
+                Level("Biological age", age?.let { ageWords(it) } ?: if (p.age(date) < 18) "Only from age 18" else "Needs more days of readings", age?.biological?.f(0), { open(3) })
+            }
+        }
+        Card.BODY -> {
+            val vitals = listOf(Metric.HRV, Metric.RHR, Metric.RESP, Metric.SPO2, Metric.SKIN_TEMP).filter { it in day }
+            if (vitals.isNotEmpty()) Panel("Your body last night") {
+                var opened by rememberSaveable(date) { mutableStateOf<Metric?>(null) }
+                val known = vitals.mapNotNull { m -> Insights.usual(days, m, date)?.let { u -> m to (day.getValue(m).let { v -> if (v < u.start) "below" else if (v > u.endInclusive && m != Metric.SPO2) "above" else null }) } }
+                if (known.size >= 2) { val odd = known.filter { it.second != null }
+                    Text(if (odd.isEmpty()) "All ${known.size} in your usual range" else "${known.size - odd.size} of ${known.size} in your usual range. " + odd.joinToString(", ") { (m, w) -> "${m.label.substringBefore(" (")} is $w" } + ".", style = body(17, Ink, 600)) }
+                vitals.forEach { m ->
+                    val u = Insights.usual(days, m, date); val v = day.getValue(m)
+                    val part = recovery?.parts?.firstOrNull { it.name == when (m) { Metric.HRV -> "HRV"; Metric.RHR -> "Resting HR"; Metric.RESP -> "Breathing"; else -> "" } }
+                    Reading(days, m, v, date, u, when {
+                        u == null -> "Learning your usual"
+                        v > u.endInclusive && m != Metric.SPO2 -> "Above your usual"
+                        v < u.start -> "Below your usual"
+                        else -> "In your usual range"
+                    } + when { part == null -> ""; part.score >= 67 -> ", helping recovery"; part.score < 40 -> ", holding recovery back"; else -> "" }, opened == m) { opened = if (opened == m) null else m }
+                }
+                if (vitals.any { Insights.usual(days, it, date) != null }) Note("The coloured stretch is your usual range. Tap a reading to see its last 30 days.", Muted)
+            }
+        }
+        Card.ASK -> {
+            val asks = remember(days, date, p, bins) { Findings.questions(days, p, date, bins) }
+            if (asks.isNotEmpty()) Section("Ask your data") {
+                var asked by remember(date) { mutableStateOf<String?>(null) }
+                Pills(asks.map { it.first }, asked, { it }) { asked = if (asked == it) null else it }
+                var last by remember(date) { mutableStateOf<String?>(null) }
+                LaunchedEffect(asked) { if (asked != null) last = asked }
+                // The old answer stays while it folds away.
+                Unfold(asked != null) { asks.firstOrNull { it.first == (asked ?: last) }?.let { (q, answer) -> Column(Modifier.fillMaxWidth().animateContentSize(tween(OPEN_MS)), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(answer, style = body(18, Ink))
+                    // The answer's own evidence, drawn under it.
+                    when (q) {
+                        "Why this recovery?" -> recovery?.parts?.forEach { Line(it.name, if (it.score >= 67) "Helping" else if (it.score >= 40) "Usual" else "Holding back", it.detail) }
+                        "Why this sleep score?" -> sleep?.parts?.forEach { Line(it.name, "${it.impact.f(0)} of ${it.of}", it.detail) }
+                        "Is my heart rate usual?" -> MonthTrend(days, Metric.RHR, date, Insights.usual(days, Metric.RHR, date))
+                        "How much do I walk?" -> StepsChart(days, vm.saved::fromPhone, date, STEP_GOAL)
+                        "When did my heart beat fastest?" -> if (bins != null) PulseChart(bins)
+                        "My best night this month?", "Do I sleep more at weekends?" -> SleepSchedule(days, date)
+                    }
+                } } }
+            }
+        }
+    } }
+    Cards.order.filter { it !in Cards.folded }.forEach { key(it) { show(it) } }
+    var more by rememberSaveable { mutableStateOf(false) }
+    val rest = Cards.order.filter { it in Cards.folded }
+    if (rest.isNotEmpty()) QuietButton(if (more) "Show less" else "Show ${rest.size} more") { more = !more }
+    if (more) rest.forEach { key(it) { show(it) } }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        QuietButton("Add or edit readings") { editing = true }
+        QuietButton("Arrange this page") { arranging = true }
     }
-
-    if ((0L..6L).any { scores[date.minusDays(it)] != null }) Panel("Recovery this week") { WeekFaders((6L downTo 0L).map { date.minusDays(it) }.map { it to scores[it]?.value }, date, Tone.RECOVERY) { vm.date = it } }
-    QuietButton("Add or edit readings") { editing = true }
 }
 
 /** When to sleep tonight and how long, with the sum behind it. */
@@ -419,7 +444,7 @@ private fun NoteCard(vm: MainViewModel) {
     // Wait for syncing to settle, so the model writes once about complete readings.
     LaunchedEffect(vm.days, vm.syncing, vm.repStep) { if (!vm.syncing && vm.repStep == null) vm.refreshNote() }
     val (text, ai) = vm.note ?: return
-    Section(Coach.slot().title, if (ai) "Written by your phone's AI" else null) {
+    Section(Coach.slot().title, if (ai) "Written by AI on this phone" else null) {
         Text(text, style = body(18, Ink))
         vm.noteBusy?.let { Note(it, Muted) }
         NotificationButton(vm)
@@ -427,7 +452,7 @@ private fun NoteCard(vm: MainViewModel) {
 }
 
 @Composable
-private fun NotificationButton(vm: MainViewModel) {
+internal fun NotificationButton(vm: MainViewModel) {
     var allowed by remember { mutableStateOf(vm.notificationsAllowed) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> allowed = ok; if (ok) vm.notificationsGranted() }
     LaunchedEffect(allowed) { if (allowed) vm.notificationsGranted() }
@@ -606,7 +631,7 @@ private fun ActivityScreen(vm: MainViewModel, p: Profile) {
         if (target != null) Note("Striped: the day's target. Thin marks: the 30 days before.", Muted)
         Insights.loadRatio(days, today)?.let { Line(if (today == now) "This week's load" else "Load in the week before", if (it < .8) "Lighter" else if (it <= 1.3) "Steady" else "Rising fast", "${it.f(1)}× your last four weeks") }
     }
-    if (today == now) LivePanel(vm, p)
+    if (today == now) { GymPanel(vm, p); if (vm.gym == null || vm.gym?.over != null) LivePanel(vm, p) }
     (if (today == now) vm.pulse.keys.maxOrNull() else today.takeIf { it in vm.pulse })?.let { d -> vm.pulse.getValue(d).takeIf { v -> v.any { it != null } }?.let { v -> Panel("Heart rate, ${if (d == now) "today" else d.format(DAY)}") { PulseChart(v)
         val busy = Findings.active(v, Insights.restFor(days, d), p.maxHr(d), days[d]?.get(Metric.WAKE)).sortedByDescending { it.minutes }.take(3).sortedBy { it.from }
         busy.forEach { Line("Raised from ${clock(it.from / 12.0)}", "${it.minutes} min", "Average ${it.bpm.f(0)} bpm") }
@@ -756,7 +781,7 @@ fun blePermissions() = if (Build.VERSION.SDK_INT >= 31) arrayOf(Manifest.permiss
 
 /** Returns a runner that asks for Bluetooth permission if needed, then does the action. */
 @Composable
-private fun rememberBlePermission(vm: MainViewModel): (() -> Unit) -> Unit {
+internal fun rememberBlePermission(vm: MainViewModel): (() -> Unit) -> Unit {
     val context = LocalContext.current
     var pending by remember { mutableStateOf<(() -> Unit)?>(null) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
@@ -796,6 +821,8 @@ private fun BandScreen(vm: MainViewModel, p: Profile) {
         vm.power.charged?.let { (t, v) -> Line("Last charged", "to $v%", "${t.toLocalDate().format(DAY)}, ${clock(t.hour + t.minute / 60.0)}") }
     } }
     Section("Appearance") { Pills(Mode.entries, vm.mode, Mode::word) { vm.pickMode(it) } }
+    RemindersCard(vm)
+    AiCard(vm)
     Section("Home screen widgets") {
         Note("Tap one to put it on your home screen. They update about every half hour, and whenever you use the app.")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

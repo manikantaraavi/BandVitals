@@ -24,11 +24,11 @@ import java.util.zip.ZipOutputStream
 class BackupTest {
     private val c = ApplicationProvider.getApplicationContext<Context>(); private val t = LocalDate.now()
     @Before fun clean() = wipe()
-    private fun wipe() { c.filesDir.listFiles().orEmpty().forEach { it.deleteRecursively() }; for (p in listOf("goals", "calibration", "look", "backup")) c.getSharedPreferences(p, 0).edit().clear().commit() }
+    private fun wipe() { c.filesDir.listFiles().orEmpty().forEach { it.deleteRecursively() }; for (p in listOf("goals", "calibration", "look", "backup", "cards", "nudges")) c.getSharedPreferences(p, 0).edit().clear().commit() }
     private fun sample(rhr: Double = 55.0) = Saved(profile = Profile(LocalDate.of(2000, 1, 2), true, 180.0, 79.0, 7.5), manual = mapOf(t to mapOf(Metric.RHR to rhr)), history = mapOf(t.minusDays(40) to mapOf(Metric.HRV to 80.0, Metric.SLEEP to 7.25)),
         band = mapOf(t to mapOf(Metric.STEPS to 900.0)), phone = mapOf(t to mapOf(Metric.STEPS to 50.0)), check = mapOf(t to mapOf(Metric.HRV to 60.0)), live = mapOf(t to mapOf(Metric.TRIMP to 12.0)), bandAddress = "AA:BB:CC:DD:EE:FF")
     private fun fill() { Store(c).save(sample()); RepRaw(c).save(t.minusDays(2), 2, replyBytes(t.minusDays(2), 2, sub(3, ByteArray(2880) { 60 }))); File(c.filesDir, "rep_raw/${t.minusDays(2)}_2.bin").setLastModified(1_700_000_000_000)
-        RepRaw(c).saveBattery(RepProtocol.Battery(64, 0)); Water(c).add(t, 250); Goals.pickSteps(c, 9000); c.getSharedPreferences("calibration", 0).edit().putFloat("rhr", -2.5f).putInt("hrv", 27).commit() }
+        RepRaw(c).saveBattery(RepProtocol.Battery(64, 0)); Water(c).add(t, 250); Journal(c).toggle(t, Habit.COFFEE); Cards.load(c); Cards.move(c, Card.WATER, -2); Nudge.set(c, Nudge.Kind.CHARGE, false); Goals.pickSteps(c, 9000); c.getSharedPreferences("calibration", 0).edit().putFloat("rhr", -2.5f).putInt("hrv", 27).commit() }
     private fun zip(m: Map<String, ByteArray>) = ByteArrayOutputStream().also { o -> ZipOutputStream(o).use { z -> m.forEach { (k, v) -> z.putNextEntry(ZipEntry(k)); z.write(v); z.closeEntry() } } }.toByteArray()
     private fun files(b: ByteArray) = buildMap { ZipInputStream(b.inputStream()).use { z -> while (true) { val e = z.nextEntry ?: break; put(e.name, z.readBytes()) } } }
 
@@ -36,7 +36,7 @@ class BackupTest {
         fill(); val b = Backup.make(c); assertEquals(2, Backup.check(b).days); assertEquals(t, Backup.check(b).made)
         wipe(); Backup.restore(c, b); assertFalse("nothing was here before", Backup.canUndo(c)); assertEquals(sample(), Store(c).load())
         assertEquals(2880, RepProtocol.slots(RepRaw(c).load(t.minusDays(5)).single()).size); assertEquals("the day of saving matters", 1_700_000_000_000, File(c.filesDir, "rep_raw/${t.minusDays(2)}_2.bin").lastModified())
-        assertEquals(64, RepRaw(c).batteryLog().single().second.percent); assertEquals(250, Water(c).total(t)); Goals.load(c); assertEquals(9000, Goals.steps); assertEquals(-2.5f, c.getSharedPreferences("calibration", 0).getFloat("rhr", 0f))
+        assertEquals(64, RepRaw(c).batteryLog().single().second.percent); assertEquals(250, Water(c).total(t)); assertEquals(setOf(Habit.COFFEE), Journal(c).days[t]); Cards.load(c); assertEquals(Card.entries.indexOf(Card.WATER) - 2, Cards.order.indexOf(Card.WATER)); assertFalse(Nudge.on(c, Nudge.Kind.CHARGE)); assertTrue(Nudge.on(c, Nudge.Kind.WIND)); Goals.load(c); assertEquals(9000, Goals.steps); assertEquals(-2.5f, c.getSharedPreferences("calibration", 0).getFloat("rhr", 0f))
     }
     @Test fun aRestoreCanBeUndone() {
         fill(); val old = Backup.make(c); Store(c).save(sample(70.0)); Water(c).add(t, 500); File(c.filesDir, "rep_raw/${t}_4.bin").writeBytes(byteArrayOf(1))

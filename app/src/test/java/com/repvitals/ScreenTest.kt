@@ -104,6 +104,7 @@ abstract class TabsTest(private val mode: String, private val prefix: String) : 
         raw.saveBattery(com.repvitals.RepProtocol.Battery(64, 2))
         ActivityScenario.launch(MainActivity::class.java).use { s ->
             rule.waitUntil(10_000) { rule.onAllNodesWithText("6 pm").fetchSemanticsNodes().isNotEmpty() }
+            rule.onNodeWithText("Show 4 more").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick); rule.waitForIdle()
             rule.onNodeWithText("Is my heart rate usual?").performScrollTo().performClick()
             rule.onAllNodes(hasText("HRV", substring = true) and hasClickAction()).onFirst().performClick()
             listOf("Today", "Sleep", "Activity", "Trends", "Band").forEachIndexed { i, tab ->

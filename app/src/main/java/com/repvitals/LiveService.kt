@@ -24,6 +24,12 @@ class LiveService : Service() {
     }
     companion object {
         fun start(c: Context) { runCatching { c.startForegroundService(Intent(c, LiveService::class.java)) } }
+        /** The next set can start. It buzzes, so the phone can stay in a pocket. */
+        fun ready(c: Context, set: Int) { if (!Coach.allowed(c)) return
+            val nm = c.getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(NotificationChannel("gym", "Gym: rest is over", NotificationManager.IMPORTANCE_HIGH).apply { enableVibration(true); vibrationPattern = longArrayOf(0, 250, 120, 250) })
+            val open = PendingIntent.getActivity(c, 61, Intent(c, MainActivity::class.java).putExtra("tab", 2).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            nm.notify(61, Notification.Builder(c, "gym").setSmallIcon(R.drawable.ic_note).setContentTitle("Ready for set $set").setContentText("Your rest is over.").setContentIntent(open).setAutoCancel(true).setTimeoutAfter(120_000).build()) }
         fun stop(c: Context) { runCatching { c.stopService(Intent(c, LiveService::class.java)) } }
     }
 }
