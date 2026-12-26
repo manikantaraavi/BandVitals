@@ -19,7 +19,7 @@ import java.security.MessageDigest
 
 private const val HOME = "https://github.com/manikantaraavi/BandVitals/releases/download/v9.0.1/"
 private fun sum(b: ByteArray) = MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
-private fun answer(b: ByteArray, tag: String = "v9.0.1", url: String = HOME, sha: String = sum(b)) = """{"tag_name":"$tag","assets":[{"name":"SHA256.txt","size":3,"digest":"sha256:00","browser_download_url":"${HOME}SHA256.txt"},{"name":"BandVitals-arm64.apk","size":${b.size},"digest":"sha256:$sha","browser_download_url":"${url}BandVitals-arm64.apk"}]}"""
+private fun answer(b: ByteArray, tag: String = "v9.0.1", url: String = HOME, sha: String = sum(b)) = """{"tag_name":"$tag","body":"**New**\r\n- Your pulse through the night\r\n- Active minutes over 7 days\r\n\r\n**Fixed**\r\n- Saved readings show when the app opens\r\n- A broken record never replaces a good night\r\n\r\n**Which file?** Most phones: arm64.","assets":[{"name":"SHA256.txt","size":3,"digest":"sha256:00","browser_download_url":"${HOME}SHA256.txt"},{"name":"BandVitals-arm64.apk","size":${b.size},"digest":"sha256:$sha","browser_download_url":"${url}BandVitals-arm64.apk"}]}"""
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -93,10 +93,18 @@ class UpdateScreenTest : ScreenTest() {
         try { androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java).use { s ->
             s.onActivity { vm = androidx.lifecycle.ViewModelProvider(it)[MainViewModel::class.java]; vm.goTo = 4; vm.page = BandPage.UPDATE }; rule.waitForIdle()
             Updater.open = { answer(apk, tag = "v1.0").toByteArray().replace(c).inputStream() }; rule.onNodeWithText("Check for updates").tap(); until { Updater.state == Updater.State.Newest }; rule.onNodeWithText("You have the newest version").assertExists()
-            Updater.open = { answer(apk).toByteArray().replace(c).inputStream() }; rule.onNodeWithText("Check again").tap(); until { Updater.state is Updater.State.Ready }; rule.onNodeWithText("Version 9.0.1 is ready").performScrollTo(); s.shot("u1-ready")
+            Updater.open = { answer(apk).toByteArray().replace(c).inputStream() }; rule.onNodeWithText("Check again").tap(); until { Updater.state is Updater.State.Ready }; rule.onNodeWithText("Version 9.0.1 is ready").performScrollTo(); rule.onNodeWithText("What's new").assertExists(); rule.onNodeWithText("Show everything new").performScrollTo(); s.shot("u1-ready")
             s.onActivity { vm.goTo = 0 }; rule.waitForIdle(); rule.onNodeWithText("Download update").assertExists(); s.shot("u2-today"); assertNull("no browser", org.robolectric.Shadows.shadowOf(c).nextStartedActivity)
         } } finally { Updater.open = real; Updater.clear(c) }
     }
     /** The test phone may count as another kind, so offer it the file it asks for. */
     private fun ByteArray.replace(c: Context) = decodeToString().replace("\"BandVitals-arm64.apk\"", "\"${Update.file(android.os.Build.SUPPORTED_ABIS.toList())}\"").toByteArray()
+}
+
+/** What the app shows of a release's notes. */
+class NewsTest {
+    @org.junit.Test fun onlyHeadingsAndLinesInPlainWords() {
+        assertEquals(listOf("#New", "Night pulse, see here", "#Fixed", "Steps"), Updater.news("Hello\r\n**New**\r\n- Night **pulse**, [see here](https://x.y)\r\n\r\n## Fixed\n* Steps\n**Which file?** Most phones: arm64\n**Full Changelog**: https://x"))
+        assertEquals(emptyList<String>(), Updater.news("")); assertEquals(emptyList<String>(), Updater.news("**Fixed**\n**New**")); assertEquals(200, Updater.news("- " + "a".repeat(900)).single().length)
+    }
 }

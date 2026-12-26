@@ -35,7 +35,7 @@ import kotlin.coroutines.coroutineContext
 
 /** Updates the app from its own GitHub releases. This is the only code that uses the internet, and it sends nothing about you. */
 object Updater {
-    data class Release(val version: String, val url: String, val bytes: Long, val sha256: String)
+    data class Release(val version: String, val url: String, val bytes: Long, val sha256: String, /** What changed, one line each; a line starting with # is a heading. */ val news: List<String> = emptyList())
     sealed interface State {
         data object Idle : State; data object Checking : State; data object Newest : State
         data class Ready(val r: Release) : State; data class Loading(val r: Release, val part: Float) : State
@@ -55,16 +55,23 @@ object Updater {
     fun due(c: Context, now: Long = System.currentTimeMillis()) = auto(c) && now - prefs(c).getLong("last", 0) !in 0 until 6 * 3_600_000L
     /** A newer version that was found stays known until it is installed, so Today keeps showing it. */
     fun found(c: Context, mine: String = version(c)): Release? = kept(c, "found")?.takeIf { newer(it.version, mine) }
-    private fun kept(c: Context, key: String) = prefs(c).getString(key, null)?.split("\n")?.takeIf { it.size == 4 }?.let { (v, u, n, s) -> Release(v, u, n.toLongOrNull() ?: 0, s) }
-    private fun keep(c: Context, key: String, r: Release?) = prefs(c).edit().apply { if (r == null) remove(key) else putString(key, listOf(r.version, r.url, r.bytes, r.sha256).joinToString("\n")) }.apply()
+    private fun kept(c: Context, key: String) = prefs(c).getString(key, null)?.split("\n")?.takeIf { it.size >= 4 }?.let { l -> Release(l[0], l[1], l[2].toLongOrNull() ?: 0, l[3], l.drop(4)) }
+    private fun keep(c: Context, key: String, r: Release?) = prefs(c).edit().apply { if (r == null) remove(key) else putString(key, (listOf(r.version, r.url, r.bytes, r.sha256) + r.news).joinToString("\n")) }.apply()
     fun version(c: Context): String = runCatching { c.packageManager.getPackageInfo(c.packageName, 0).versionName }.getOrNull().orEmpty()
 
     private fun parts(s: String) = if (Regex("v?\\d+(\\.\\d+)*").matches(s)) s.removePrefix("v").split('.').map { it.toIntOrNull() ?: 0 } else null
     fun newer(a: String, b: String): Boolean { val x = parts(a) ?: return false; val y = parts(b) ?: return true; for (i in 0 until maxOf(x.size, y.size)) { val d = (x.getOrNull(i) ?: 0) - (y.getOrNull(i) ?: 0); if (d != 0) return d > 0 }; return false }
     fun allowed(u: URL) = u.protocol == "https" && (u.host == "api.github.com" || u.host == "github.com" || u.host.endsWith(".githubusercontent.com"))
+    /** The headings and list lines of the release's notes, as plain text. Everything else is left out. */
+    fun news(body: String): List<String> = body.lines().map { it.trim() }.mapNotNull { l ->
+        val head = Regex("\\*\\*([^*]+)\\*\\*|#+ (.+)").matchEntire(l)
+        if (head != null) "#" + head.groupValues.drop(1).first { it.isNotEmpty() }
+        else if (l.startsWith("- ") || l.startsWith("* ")) l.drop(2).replace(Regex("\\[([^]]*)]\\([^)]*\\)"), "$1").replace(Regex("[*`]"), "").trim().trimStart('#').let { if (it.length > 200) it.take(199) + "…" else it }.ifEmpty { null }
+        else null
+    }.take(30).let { l -> l.filterIndexed { i, x -> !x.startsWith("#") || l.getOrNull(i + 1)?.startsWith("#") == false } }
     /** Null when the release doesn't hold the file for this phone, or not its fingerprint. */
     fun read(json: String, file: String): Release? = runCatching { val o = JSONObject(json); val a = o.getJSONArray("assets"); val x = (0 until a.length()).map { a.getJSONObject(it) }.first { it.getString("name") == file }
-        val sum = x.getString("digest").removePrefix("sha256:").lowercase(); val r = Release(o.getString("tag_name").removePrefix("v"), x.getString("browser_download_url"), x.getLong("size"), sum)
+        val sum = x.getString("digest").removePrefix("sha256:").lowercase(); val r = Release(o.getString("tag_name").removePrefix("v"), x.getString("browser_download_url"), x.getLong("size"), sum, news(o.optString("body")))
         r.takeIf { sum.length == 64 && parts(it.version) != null && it.bytes in 1..MOST && allowed(URL(it.url)) } }.getOrNull()
 
     /** Follows redirects by hand, so it never leaves GitHub. */
@@ -160,6 +167,22 @@ class UpdateAnswer : BroadcastReceiver() {
     }
 }
 
+/** What the new version brings: the first few lines, the rest on a tap. */
+@Composable
+private fun News(r: Updater.Release) {
+    if (r.news.isEmpty()) return
+    var all by remember(r.version) { mutableStateOf(false) }
+    val few = r.news.take(5)
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("What's new", style = body(16, Ink, 600))
+        (if (all) r.news else few.dropLastWhile { it.startsWith("#") }).forEach { l ->
+            if (l.startsWith("#")) Text(l.drop(1), style = body(14, Muted, 600))
+            else Row { Text("•", Modifier.padding(end = 8.dp), style = body(15, Muted)); Text(l, Modifier.weight(1f), style = body(15, Soft)) }
+        }
+    }
+    if (r.news.size > few.size) Link(if (all) "Show less" else "Show everything new") { all = !all }
+}
+
 /** The steps of an update, in the Band tab and, when one is found, on Today. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -169,7 +192,7 @@ private fun UpdateSteps(vm: MainViewModel) {
         Updater.State.Idle -> MainButton("Check for updates") { vm.update { Updater.check(c) } }
         Updater.State.Checking -> Note("Asking GitHub for the newest version.")
         Updater.State.Newest -> { Text("You have the newest version", style = body(17, Ink, 600)); QuietButton("Check again") { vm.update { Updater.check(c) } } }
-        is Updater.State.Ready -> { Text("Version ${s.r.version} is ready", style = body(17, Ink, 600)); Note("It is ${(s.r.bytes / 1e6).f(0)} MB. Your data stays."); MainButton("Download update") { vm.update { Updater.download(c, s.r); Updater.install(c) } } }
+        is Updater.State.Ready -> { Text("Version ${s.r.version} is ready", style = body(17, Ink, 600)); Note("It is ${(s.r.bytes / 1e6).f(0)} MB. Your data stays."); News(s.r); MainButton("Download update") { vm.update { Updater.download(c, s.r); Updater.install(c) } } }
         is Updater.State.Loading -> { Text("Downloading ${s.r.version}: ${(s.part * 100).toInt()}%", style = body(17, Ink, 600))
             Canvas(Modifier.fillMaxWidth().height(10.dp).semantics { contentDescription = "${(s.part * 100).toInt()} percent downloaded" }) { val r = CornerRadius(size.height / 2); drawRoundRect(Sunk, cornerRadius = r); if (s.part > 0) drawRoundRect(Signal, size = Size((size.width * s.part).coerceAtLeast(size.height), size.height), cornerRadius = r) }
             QuietButton("Cancel") { vm.stopUpdate() } }
