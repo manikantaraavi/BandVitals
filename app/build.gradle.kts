@@ -2,8 +2,10 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
 }
-// Every commit is a newer version, here and on GitHub, so an update always installs over the one before.
-val build = runCatching { providers.exec { commandLine("git", "rev-list", "--count", "HEAD"); isIgnoreExitValue = true }.standardOutput.asText.get().trim().toInt() }.getOrDefault(1)
+// The version is the number in version.txt. GitHub makes a release only when that number changes.
+val version = providers.fileContents(rootProject.layout.projectDirectory.file("version.txt")).asText.get().trim()
+// 2.0.1 becomes 20001: always higher than the version before, so an update installs over it.
+val build = version.split(".").map { it.toInt() }.let { (a, b, c) -> require(b < 100 && c < 100) { "version.txt: 99 is the highest" }; a * 10_000 + b * 100 + c }
 android {
     namespace = "com.repvitals"
     compileSdk { version = release(36) { minorApiLevel = 1 } }
@@ -12,7 +14,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = build
-        versionName = "2.0.${(build - 23).coerceAtLeast(0)}" // commit 23 is 2.0.0; release.sh and build.yml count the same way
+        versionName = version
     }
     buildTypes {
         release {

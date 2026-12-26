@@ -1,11 +1,13 @@
-# Every push to main: the tests run, the three APKs are built, and if all is well they are published as a new release.
+# A new number in version.txt on main: the tests run, the three APKs are built, and if all is well they are published as a new release.
+# Any other push builds nothing.
 # Pull requests are only tested and built.
 name: Build
 on:
   push:
     branches: [main]
-    paths-ignore: ['**.md', LICENSE, 'docs/**']
+    paths: [version.txt]
   pull_request:
+    paths-ignore: ['**.md', LICENSE, 'docs/**']
   workflow_dispatch:
 permissions:
   contents: read
@@ -13,7 +15,29 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  # Stops here if this version is already out.
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+      go: ${{ steps.read.outputs.go }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: read
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          version=$(tr -d '[:space:]' < version.txt)
+          [[ "$version" =~ ^[0-9]+\.[0-9]{1,2}\.[0-9]{1,2}$ ]] || { echo "::error::version.txt must look like 2.0.1"; exit 1; }
+          echo "version=v$version" >> "$GITHUB_OUTPUT"
+          found=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --jq '.[].tag_name')
+          if [ "$EVENT" != pull_request ] && grep -qxF "v$version" <<< "$found"; then echo "v$version is already out, nothing to build"; echo "go=false" >> "$GITHUB_OUTPUT"
+          else echo "go=true" >> "$GITHUB_OUTPUT"; fi
   test:
+    needs: version
+    if: needs.version.outputs.go == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -33,16 +57,12 @@ jobs:
         if: failure()
         with: { name: test-report, path: app/build/reports/tests, retention-days: 7 }
   apks:
+    needs: version
+    if: needs.version.outputs.go == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    outputs:
-      version: ${{ steps.version.outputs.version }}
     steps:
-      # The version number counts the commits, so all of them are needed.
       - uses: actions/checkout@v7
-        with: { fetch-depth: 0 }
-      - id: version
-        run: echo "version=v2.0.$(($(git rev-list --count HEAD) - 23))" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@v6
         with: { distribution: temurin, java-version: 21 }
       - uses: gradle/actions/setup-gradle@v6
@@ -71,7 +91,7 @@ jobs:
         with: { name: BandVitals, path: build/release, retention-days: 14 }
   release:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: [test, apks]
+    needs: [version, test, apks]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -84,6 +104,6 @@ jobs:
           newest=$(gh release list --limit 100 --json tagName --jq '.[].tagName' | cat - <(echo "$VERSION") | sort -V | tail -1)
           gh release create "$VERSION" files/* --target "$GITHUB_SHA" --latest="$([ "$newest" = "$VERSION" ] && echo true || echo false)" --generate-notes --title "BandVitals $VERSION"
         env:
-          VERSION: ${{ needs.apks.outputs.version }}
+          VERSION: ${{ needs.version.outputs.version }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
