@@ -107,7 +107,7 @@ private fun Screens(vm: MainViewModel) {
                     Note("Recovery, effort, sleep and biological age from your Noise REP. Everything stays on this phone.")
                     ProfileForm(null) { vm.setProfile(it) }
                     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::openBackup) }
-                    if (vm.closed != null) Section { OpenLocked(vm) } else Link("Restore a backup instead") { open.launch(BACKUP_TYPES) }
+                    if (vm.closed != null) Section { OpenLocked(vm) } else Link("Restore a backup instead") { open.launch(ANY_FILE) }
                 } else when (page) {
                     0 -> Today(vm, profile, scroll) { tab = it }
                     1 -> SleepScreen(vm, profile)
@@ -844,8 +844,8 @@ private fun BandScreen(vm: MainViewModel, p: Profile) {
     UpdateCard(vm)
     Link("Take the tour") { vm.touring = true }
     Section("Past data", if (vm.saved.history.isEmpty()) null else "${vm.saved.history.size} days") {
-        Note("Bring in earlier days from a BandVitals data file.")
-        QuietButton("Import a file") { import.launch(arrayOf("application/json", "text/*", "application/octet-stream")) }
+        Note("Bring in earlier days from a BandVitals data file or backup.")
+        QuietButton("Import a file") { import.launch(ANY_FILE) }
     }
     Section("Health Connect (optional)") {
         if (!vm.healthAvailable) Note("Health Connect isn't available on this phone. Install or update it from the Play Store.")
@@ -882,7 +882,8 @@ private fun BandScreen(vm: MainViewModel, p: Profile) {
     if (deleting) Question("Delete all data?", "This removes your profile and every reading stored in this app. Data in Health Connect and NoiseFit isn't touched.", "Delete", "Cancel", { deleting = false }) { deleting = false; vm.deleteAll() }
 }
 
-private val BACKUP_TYPES = arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")
+/** Phones name the type of the same file differently, and a wrong guess greys it out. What is inside is checked instead. */
+private val ANY_FILE = arrayOf("*/*")
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BackupCard(vm: MainViewModel) {
@@ -892,11 +893,11 @@ private fun BackupCard(vm: MainViewModel) {
     Section("Backup") {
         b.at?.let { Line("Last saved", ago(it), if (b.auto) "Updated by itself about once a day" else "This place can't be updated by itself, so save again now and then") }
         if (b.failed) Text("The last backup didn't work. The file may have been moved or deleted. Save a new one.", style = body(16, Bad, 600))
-        else if (b.at == null) Note("Save everything to one file, so changing phones or removing the app loses nothing. Pick a place outside this phone, such as Google Drive, to survive a lost phone.")
+        else if (b.at == null) Note("Save everything to one file, so changing phones or removing the app loses nothing. It can stay on this phone. Copy it to a computer now and then, in case the phone is lost.")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val name = BACKUP_NAME
             if (b.at == null || b.failed) MainButton("Save a backup") { save.launch(name) } else QuietButton("Save another") { save.launch(name) }
-            QuietButton("Restore") { open.launch(BACKUP_TYPES) }
+            QuietButton("Restore") { open.launch(ANY_FILE) }
         }
         BackupPassword(vm)
         if (b.undo) Link("Undo the last restore") { vm.undoRestore() }

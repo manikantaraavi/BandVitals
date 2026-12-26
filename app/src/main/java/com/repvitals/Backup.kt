@@ -62,6 +62,8 @@ object Backup {
         catch (e: BackupException) { throw e } catch (e: Exception) { throw BackupException("That backup is damaged or incomplete") }
         return m }
 
+    /** True for a backup, locked or not, by its first bytes. */
+    fun looksLike(b: ByteArray) = Lock.locked(b) || b.size > 4 && b[0] == 'P'.code.toByte() && b[1] == 'K'.code.toByte() && b[2] == 3.toByte() && b[3] == 4.toByte()
     /** Looks at a backup without changing anything. */
     fun check(b: ByteArray): Info = look(unpack(b)).first
     private fun look(m: Map<String, ByteArray>): Pair<Info, JSONObject> {

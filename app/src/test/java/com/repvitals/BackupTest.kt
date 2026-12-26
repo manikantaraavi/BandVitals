@@ -75,6 +75,12 @@ class BackupTest {
         val now = System.currentTimeMillis(); assertFalse(Backup.missing(c, 3)); assertTrue(Backup.missing(c, 7)); Backup.later(c, now); assertFalse(Backup.missing(c, 20, now + 86_400_000L)); assertTrue(Backup.missing(c, 20, now + 31 * 86_400_000L))
         fill(); Backup.write(c, Uri.fromFile(File(c.cacheDir, "r.zip").apply { writeText("") })); assertFalse(Backup.missing(c, 90, now + 90 * 86_400_000L))
     }
+    @Test fun aBackupIsAcceptedByImportToo() {
+        fill(); val plain = Backup.make(c); val shut = Lock.close(plain, Lock.key("long enough")); assertTrue(Backup.looksLike(plain)); assertTrue(Backup.looksLike(shut)); assertFalse(Backup.looksLike("{}".toByteArray())); assertFalse(Backup.looksLike(ByteArray(0)))
+        fun wait(done: () -> Boolean) { val end = System.currentTimeMillis() + 20_000; while (!done() && System.currentTimeMillis() < end) { org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle(); Thread.sleep(20) }; assertTrue(done()) }
+        val vm = MainViewModel(c as android.app.Application); val f = File(c.cacheDir, "in.zip").apply { writeBytes(plain) }; vm.importFile(Uri.fromFile(f)); wait { vm.waiting != null }; assertEquals(2, vm.waiting!!.info.days); vm.waiting = null
+        f.writeBytes(shut); vm.importFile(Uri.fromFile(f)); wait { vm.closed != null }; vm.unlock("wrong one"); wait { vm.wrong != null }; vm.unlock("long enough"); wait { vm.waiting != null }; assertNull(vm.closed); assertEquals(2, vm.waiting!!.info.days)
+    }
     @Test fun aStopHalfwayKeepsTheOldData() {
         fill(); val aside = File(c.filesDir, "restore_old").apply { mkdirs() }
         // The phone went off after the readings were swapped, before the scores were.

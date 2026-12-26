@@ -378,6 +378,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Adds past days (and optionally your details) from a file. Newer readings from the band still win. */
     fun importFile(uri: android.net.Uri) = viewModelScope.launch {
+        // A backup chosen here is still a backup: ask before it takes the place of what is here.
+        if (withContext(Dispatchers.IO) { runCatching { getApplication<Application>().contentResolver.openInputStream(uri)!!.use { i -> val b = ByteArray(64); var n = 0; while (n < 64) { val r = i.read(b, n, 64 - n); if (r < 0) break; n += r }; Backup.looksLike(b.copyOf(n)) } }.getOrDefault(false) }) { openBackup(uri); return@launch }
         try {
             val (p, d) = withContext(Dispatchers.IO) {
                 store.parseImport(getApplication<Application>().contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() })

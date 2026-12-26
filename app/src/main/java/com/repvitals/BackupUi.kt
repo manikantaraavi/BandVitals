@@ -21,7 +21,7 @@ internal fun BackupReminder(vm: MainViewModel) {
     val b = vm.backup
     if (b.failed && b.at != null) Panel("Your backup stopped working") { Note("The file may have been moved or deleted."); QuietButton("Save a new one") { save.launch(BACKUP_NAME) } }
     else if (vm.backupMissing) Panel("No backup yet") {
-        Note("Your readings are only on this phone. One file in a place such as Google Drive keeps them if the phone is lost.")
+        Note("One file keeps your readings if the app is removed. Copy it to a computer too, in case the phone is lost.")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { QuietButton("Save a backup") { save.launch(BACKUP_NAME) }; QuietButton("Not now") { vm.backupLater() } }
     }
 }

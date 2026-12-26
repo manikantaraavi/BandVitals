@@ -52,7 +52,7 @@ In the app, open **Band > Update** and tap **Check for updates**. A page in your
 
 ## Backup
 
-In **Band > Backup** you save everything to one file, in a place you choose, such as Google Drive. The app then updates that file about once a day by itself. You can lock it with a password (AES-256). A forgotten password can't be recovered. Restoring works on a new phone too, and can be undone.
+In **Band > Backup** you save everything to one file, in a place you choose. It can stay on the phone. Copy it to a computer too, in case the phone is lost. The app then updates that file about once a day by itself. You can lock it with a password (AES-256). A forgotten password can't be recovered. Restoring works on a new phone too, and can be undone.
 
 ## AI notes
 
