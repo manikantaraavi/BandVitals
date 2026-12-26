@@ -82,15 +82,18 @@ object Updater {
 
     /** [quiet]: the daily check, which says nothing unless there is something new. */
     suspend fun check(c: Context, quiet: Boolean = false, mine: String = version(c), file: String = Update.file(Build.SUPPORTED_ABIS.toList())) {
-        if (state is State.Checking || state is State.Loading || quiet && (state is State.Install || state is State.Failed && (state as State.Failed).late)) return
+        if (state is State.Checking || state is State.Loading || quiet && state is State.Failed && (state as State.Failed).late) return
         val before = state
         if (!quiet) state = State.Checking
-        state = try {
+        val left = state // a download you started meanwhile must not be undone by a late answer
+        val next = try {
             val r = withContext(Dispatchers.IO) { read(open(LATEST).use { it.readBytes().decodeToString() }, file) } ?: throw Stop("The newest release has no file for this phone")
             prefs(c).edit().putLong("last", System.currentTimeMillis()).apply()
             keep(c, "found", r.takeIf { newer(it.version, mine) })
-            if (newer(r.version, mine)) State.Ready(r) else if (quiet) State.Idle else State.Newest
-        } catch (e: CancellationException) { state = if (quiet) before else found(c, mine)?.let { State.Ready(it) } ?: State.Idle; throw e } catch (e: Exception) { if (quiet) before else State.Failed(words(e), found(c, mine) != null) }
+            // One that is downloaded waits for you, unless there is a newer one by now.
+            if (before is State.Install && !newer(r.version, before.r.version)) before else if (newer(r.version, mine)) { if (before is State.Install) keep(c, "waiting", null); State.Ready(r) } else if (quiet) State.Idle else State.Newest
+        } catch (e: CancellationException) { if (state === left) state = if (quiet) before else found(c, mine)?.let { State.Ready(it) } ?: State.Idle; throw e } catch (e: Exception) { if (quiet) before else State.Failed(words(e), found(c, mine) != null) }
+        if (state === left) state = next
     }
 
     private fun apk(c: Context) = File(c.cacheDir, "update/BandVitals.apk")

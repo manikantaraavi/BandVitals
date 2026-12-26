@@ -22,6 +22,25 @@ import java.util.zip.ZipOutputStream
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class BackupTest {
+    @Test fun undoingARestoreCanItselfBeUndone() {
+        fill(); val old = Backup.make(c); Water(c).add(t, 500); Backup.restore(c, old); Water(c).add(t, 250) // recorded after the restore: 500
+        Backup.undo(c); assertEquals(750, Water(c).total(t)); assertTrue("what came after the restore is kept", Backup.canUndo(c)); Backup.undo(c); assertEquals(500, Water(c).total(t))
+    }
+    @Test fun restoringTwiceStillLeadsBackToMyOwnData() {
+        fill(); val old = Backup.make(c); Water(c).add(t, 500); Backup.restore(c, old); Backup.restore(c, old); Backup.undo(c); assertEquals(750, Water(c).total(t))
+        Backup.restore(c, old); Backup.undo(c); assertEquals("a restore right after an undo", 750, Water(c).total(t))
+    }
+    @Test fun aLostFileIsNotTriedAgainAtOnceAndAWrongClockStopsNothing() {
+        fill(); val p = c.getSharedPreferences("backup", 0); val u = Uri.fromFile(File(c.cacheDir, "gone/x.zip")); p.edit().putString("uri", u.toString()).commit()
+        assertTrue(Backup.due(c)); try { Backup.write(c, u); fail() } catch (e: Exception) { }
+        assertTrue(Backup.failed(c)); assertFalse("not again at once", Backup.due(c)); assertTrue(Backup.due(c, System.currentTimeMillis() + 7 * 3_600_000L))
+        p.edit().putBoolean("failed", false).putLong("at", System.currentTimeMillis() + 365 * 86_400_000L).commit(); assertTrue(Backup.due(c))
+    }
+    @Test fun aGoodBackupIsNotReplacedByOneThatCannotBeRestored() {
+        fill(); val f = File(c.cacheDir, "good.zip").apply { writeText("") }; val u = Uri.fromFile(f); Backup.write(c, u); val good = f.readBytes()
+        val v = File(c.filesDir, "vitals.json"); v.writeText(org.json.JSONObject(v.readText()).apply { getJSONObject("manual").put("x", org.json.JSONObject()) }.toString())
+        try { Backup.write(c, u); fail() } catch (e: BackupException) { }; assertArrayEquals(good, f.readBytes())
+    }
     private val c = ApplicationProvider.getApplicationContext<Context>(); private val t = LocalDate.now()
     @Before fun clean() = wipe()
     private fun wipe() { c.filesDir.listFiles().orEmpty().forEach { it.deleteRecursively() }; for (p in listOf("goals", "calibration", "look", "backup", "cards", "nudges", "ai")) c.getSharedPreferences(p, 0).edit().clear().commit() }
@@ -56,7 +75,7 @@ class BackupTest {
     @Test fun aRestoreCanBeUndone() {
         fill(); val old = Backup.make(c); Store(c).save(sample(70.0)); Water(c).add(t, 500); File(c.filesDir, "rep_raw/${t}_4.bin").writeBytes(byteArrayOf(1))
         Backup.restore(c, old); assertEquals(55.0, Store(c).load().manual[t]!![Metric.RHR]!!, 0.0); assertEquals(250, Water(c).total(t)); assertFalse(File(c.filesDir, "rep_raw/${t}_4.bin").exists())
-        assertTrue(Backup.canUndo(c)); Backup.undo(c); assertEquals(70.0, Store(c).load().manual[t]!![Metric.RHR]!!, 0.0); assertEquals(750, Water(c).total(t)); assertTrue(File(c.filesDir, "rep_raw/${t}_4.bin").exists()); assertFalse(Backup.canUndo(c))
+        assertTrue(Backup.canUndo(c)); Backup.undo(c); assertEquals(70.0, Store(c).load().manual[t]!![Metric.RHR]!!, 0.0); assertEquals(750, Water(c).total(t)); assertTrue(File(c.filesDir, "rep_raw/${t}_4.bin").exists()); assertTrue("and back again", Backup.canUndo(c))
     }
     @Test fun aBadFileChangesNothing() {
         fill(); val good = Backup.make(c); val m = files(good); val before = File(c.filesDir, "vitals.json").readText()

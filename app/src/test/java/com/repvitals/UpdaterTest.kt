@@ -24,6 +24,17 @@ private fun answer(b: ByteArray, tag: String = "v9.0.1", url: String = HOME, sha
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class UpdaterTest {
+    @Test fun aNewerVersionReplacesOneThatWaitsToBeInstalled() {
+        val r = Updater.read(answer(apk), file)!!; Updater.open = { answer(apk).toByteArray().inputStream() }; Updater.state = Updater.State.Install(r, false)
+        work { Updater.check(c, quiet = true, mine = "2.0.2", file = file) }; assertTrue("the same one keeps waiting", Updater.state is Updater.State.Install)
+        Updater.open = { answer(apk, tag = "v9.0.5").toByteArray().inputStream() }; work { Updater.check(c, quiet = true, mine = "2.0.2", file = file) }; assertEquals("9.0.5", (Updater.state as? Updater.State.Ready)?.r?.version)
+    }
+    @Test fun aLateCheckDoesNotUndoADownload() {
+        val asked = java.util.concurrent.CountDownLatch(1); val gate = java.util.concurrent.CountDownLatch(1); val r = Updater.read(answer(apk), file)!!; Updater.state = Updater.State.Ready(r)
+        Updater.open = { u -> if (u == Updater.LATEST) { asked.countDown(); gate.await(); answer(apk).toByteArray().inputStream() } else apk.inputStream() }
+        val j = CoroutineScope(Dispatchers.Default).launch { Updater.check(c, quiet = true, mine = "1.0", file = file) }; asked.await(); j.cancel()
+        work { Updater.download(c, r) { true } }; assertTrue(Updater.state is Updater.State.Install); gate.countDown(); work { j.join() }; assertTrue("${Updater.state}", Updater.state is Updater.State.Install)
+    }
     private val c = ApplicationProvider.getApplicationContext<Context>(); private val apk = ByteArray(300_000) { (it * 7).toByte() }; private val file = "BandVitals-arm64.apk"; private val real = Updater.open
     private fun kept() = File(c.cacheDir, "update/BandVitals.apk")
     /** Progress is told on the main thread, so that must keep turning while the work runs elsewhere. */

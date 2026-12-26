@@ -80,18 +80,22 @@ object Backup {
 
     private fun previous(c: Context) = File(c.filesDir, "before_restore.zip")
     fun canUndo(c: Context) = previous(c).exists()
-    fun undo(c: Context) { val f = previous(c); replace(c, f.readBytes()); f.delete() }
+    /** Swaps the two, so what came after the restore isn't lost either and undoing can be undone. */
+    fun undo(c: Context) { val f = previous(c); val b = f.readBytes(); val now = make(c); replace(c, b); setAside(c, now); prefs(c).edit().remove("restored").apply() }
+    private fun setAside(c: Context, b: ByteArray) { val f = previous(c); val t = File(f.path + ".tmp"); t.writeBytes(b); Files.move(t.toPath(), f.toPath(), REPLACE_EXISTING) }
     /** Puts a backup in place of what is here, after keeping that for "Undo". */
     fun restore(c: Context, b: ByteArray) {
-        look(unpack(b)); val old = if (File(c.filesDir, "vitals.json").exists()) make(c) else null
-        previous(c).let { f -> if (old == null) f.delete() else { val t = File(f.path + ".tmp"); t.writeBytes(old); Files.move(t.toPath(), f.toPath(), REPLACE_EXISTING) } }
-        replace(c, b)
+        look(unpack(b)); val old = if (File(c.filesDir, "vitals.json").exists()) make(c) else null; val now = System.currentTimeMillis()
+        // Restoring again within the hour is another try: "Undo" must still lead back to your own data, not to the first try.
+        if (old == null) previous(c).delete() else if (!(canUndo(c) && now - prefs(c).getLong("restored", 0) in 0..3_600_000L)) setAside(c, old)
+        replace(c, b); prefs(c).edit().putLong("restored", now).apply()
     }
     /** If the phone went off in the middle of a restore, puts the old files back. Runs before anything is read. */
     fun repair(c: Context) { val aside = File(c.filesDir, "restore_old"); if (!aside.exists()) return
         runCatching { PLACES.forEachIndexed { i, n -> val old = File(aside, "$i"); val live = File(c.filesDir, n)
             if (old.exists()) { live.deleteRecursively(); Files.move(old.toPath(), live.toPath()) } }; aside.deleteRecursively(); File(c.filesDir, "restore_tmp").deleteRecursively() } }
-    private fun replace(c: Context, b: ByteArray) {
+    private fun replace(c: Context, b: ByteArray) = try { swap(c, b) } finally { File(c.filesDir, "restore_tmp").deleteRecursively() }
+    private fun swap(c: Context, b: ByteArray) {
         val m = unpack(b); val (_, head) = look(m); val times = head.optJSONObject("times") ?: JSONObject(); val now = System.currentTimeMillis()
         // Everything is written beside the old files first, so a full disk changes nothing.
         val stage = File(c.filesDir, "restore_tmp"); stage.deleteRecursively(); val raw = File(stage, "rep_raw").apply { mkdirs() }
@@ -113,7 +117,7 @@ object Backup {
         } catch (e: Exception) {
             moved.asReversed().forEach { (old, live) -> live.deleteRecursively(); if (old.exists()) Files.move(old.toPath(), live.toPath()) }
             throw e
-        } finally { stage.deleteRecursively() }
+        }
         aside.deleteRecursively()
         val s = m["settings.json"]?.let { runCatching { JSONObject(it.decodeToString()) }.getOrNull() } ?: JSONObject()
         c.getSharedPreferences("goals", 0).edit().clear().apply { for (k in listOf("steps", "water")) if (s.has(k)) putInt(k, s.optInt(k).coerceIn(500, 50_000)) }.apply()
@@ -146,10 +150,11 @@ object Backup {
     /** Writes the backup and reads it back, so "saved" means it can really be restored. */
     @Synchronized fun write(c: Context, u: Uri) {
         try {
-            val b = make(c).let { plain -> key(c)?.let { Lock.close(plain, it) } ?: plain }; (c.contentResolver.openOutputStream(u, "wt") ?: throw BackupException("Couldn't write to that file")).use { it.write(b) }
+            // A good backup must not be replaced by one that can't be restored.
+            val b = make(c).also { try { look(unpack(it)) } catch (e: BackupException) { throw BackupException("Part of your saved data couldn't be read, so the last backup was left as it is. Open the app again and try once more.") } }.let { plain -> key(c)?.let { Lock.close(plain, it) } ?: plain }; (c.contentResolver.openOutputStream(u, "wt") ?: throw BackupException("Couldn't write to that file")).use { it.write(b) }
             if (!read(c, u).contentEquals(b)) throw BackupException("The backup didn't save completely. Try another place.")
             prefs(c).edit().putLong("at", System.currentTimeMillis()).putBoolean("failed", false).apply()
-        } catch (e: Exception) { prefs(c).edit().putBoolean("failed", true).apply(); throw e }
+        } catch (e: Exception) { prefs(c).edit().putBoolean("failed", true).putLong("tried", System.currentTimeMillis()).apply(); throw e }
     }
     /** Keeps using the same file, so the app can refresh it by itself. Some places don't allow that; then it stays a single copy. */
     fun choose(c: Context, u: Uri) {
@@ -158,7 +163,9 @@ object Backup {
         if (old != null && old != u) runCatching { c.contentResolver.releasePersistableUriPermission(old, flags) }
         prefs(c).edit().apply { if (keep) putString("uri", u.toString()) else remove("uri") }.apply()
     }
-    fun due(c: Context, now: Long = System.currentTimeMillis()) = file(c) != null && now - (savedAt(c) ?: 0) > 20 * 3_600_000L
+    /** Not again right after a failure, and not in the day after a restore, when the file may still be the only copy of newer data. A time in the future comes from a wrong clock. */
+    fun due(c: Context, now: Long = System.currentTimeMillis()): Boolean { fun since(k: String) = now - prefs(c).getLong(k, 0)
+        return file(c) != null && since("at") !in 0..20 * 3_600_000L && !(failed(c) && since("tried") in 0..6 * 3_600_000L) && since("restored") !in 0..24 * 3_600_000L }
     /** For "Delete all data". The file you saved yourself is yours and stays, but the app no longer touches it. */
     fun clear(c: Context) { previous(c).delete(); for (n in listOf("restore_tmp", "restore_old")) File(c.filesDir, n).deleteRecursively(); prefs(c).edit().clear().apply() }
 }

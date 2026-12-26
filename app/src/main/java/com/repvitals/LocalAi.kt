@@ -74,6 +74,8 @@ object LocalAi {
     fun take(c: Context, u: Uri, name: String, size: Long, progress: (Float) -> Unit) {
         fun no(s: String): Nothing = throw IllegalArgumentException(s)
         val f = file(c); f.parentFile!!.mkdirs(); val tmp = File(f.path + ".tmp"); tmp.delete()
+        // A browser can leave a stopped download under its full name.
+        Model.entries.firstOrNull { name.startsWith(it.file.removeSuffix(".litertlm")) }?.let { if (size in 1 until it.mb * 950_000L) no("This download isn't finished. Download it again.") }
         if (size > 0 && size + 300_000_000 > c.filesDir.usableSpace) no("There isn't enough free storage for this model")
         try {
             (c.contentResolver.openInputStream(u) ?: no("Couldn't open that file")).use { i ->
