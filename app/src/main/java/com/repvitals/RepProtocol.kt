@@ -284,7 +284,9 @@ object RepProtocol {
         fun t(i: Int) = n.num(i)?.takeIf { it in MOMENTS }?.let { java.time.Instant.ofEpochSecond(it).atZone(zone).toLocalDateTime() }
         val a = t(2) ?: return@mapNotNull null; val b = t(3) ?: return@mapNotNull null
         val span = java.time.Duration.between(a, b).seconds / 3600.0
-        if (span !in .1..8.0) null else Nap(a, b, ((n.num(4) ?: 0) / 3600.0).takeIf { it in .1..span * 1.05 } ?: span, true)
+        // Under 15 minutes asleep isn't a nap. Without the time slept, the whole stretch counts.
+        val slept = ((n.num(4) ?: 0) / 3600.0).takeIf { it > 0 && it <= span * 1.05 } ?: span
+        if (span > 8 || slept < .25) null else Nap(a, b, slept, true)
     }
 
     /** [kind]: 0 awake, 1 light, 2 deep, 3 REM. */
@@ -460,7 +462,7 @@ object RepProtocol {
         }
         if (profile != null) hr.groupBy { it.first.toLocalDate() }.forEach { (d, s) ->
             if (Scoring.enough(s.map { it.first.atZone(zone).toInstant().toEpochMilli() }, d)) put(d, Metric.TRIMP, Scoring.trimp(s.map { it.first.atZone(zone).toInstant().toEpochMilli() to it.second.toDouble() },
-                out[d]?.get(Metric.RHR) ?: 60.0, profile.maxHr(d), profile.male, capMin = 2.0))
+                Insights.restFor(out, d), profile.maxHr(d), profile.male, capMin = 2.0))
         }
         return out
     }

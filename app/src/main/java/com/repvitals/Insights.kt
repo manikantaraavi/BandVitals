@@ -11,14 +11,24 @@ object Insights {
     private fun values(days: Days, m: Metric, from: LocalDate, to: LocalDate) = days.filterKeys { it in from..to }.values.mapNotNull { it[m] }
     fun median(v: List<Double>) = v.sorted().let { (it[(it.size - 1) / 2] + it[it.size / 2]) / 2 }
 
+    /** Hours from [b] to [a] round the clock, -12 to 12. */
+    fun apart(a: Double, b: Double) = ((a - b) % 24 + 36) % 24 - 12
+    /** The middle bedtime. Values are first lined up round the most central one, so 11 pm and 1 am, or a day sleeper's hours, never look a day apart. */
+    fun usualBed(v: List<Double>): Double { val c = v.sorted().minBy { x -> v.sumOf { abs(apart(it, x)) } }; return median(v.map { c + apart(it, c) }) }
+    /** Your resting heart rate that day, else the middle of the 30 days before, else 60. */
+    fun restFor(days: Days, d: LocalDate): Double = days[d]?.get(Metric.RHR) ?: values(days, Metric.RHR, d.minusDays(30), d.minusDays(1)).takeIf { it.size >= 3 }?.let(::median) ?: 60.0
+    /** True once tonight's [bed] has gone by. After 4 am the next night is meant. */
+    fun tooLate(bed: Double, now: java.time.LocalTime = java.time.LocalTime.now()) = (now.hour + now.minute / 60.0).let { if (it < 4) it else it - 24 } >= bed
+
     private val FLOOR = mapOf(Metric.RHR to 1.5, Metric.HRV to 4.0, Metric.RESP to .5, Metric.SKIN_TEMP to .3, Metric.SPO2 to 1.0)
     /** Your usual range from the 30 days before [date]. Needs 10 readings. */
     fun usual(days: Days, m: Metric, date: LocalDate): ClosedFloatingPointRange<Double>? {
         val v = values(days, m, date.minusDays(30), date.minusDays(1))
         if (v.size < 10) return null
         val mid = median(v)
-        val w = 2 * maxOf(1.4826 * median(v.map { abs(it - mid) }), FLOOR[m] ?: 0.0)
-        return (mid - w)..(mid + w)
+        // A fixed 4 ms would be far too wide for someone whose HRV is usually 20.
+        val w = 2 * maxOf(1.4826 * median(v.map { abs(it - mid) }), if (m == Metric.HRV) minOf(4.0, .08 * mid) else FLOOR[m] ?: 0.0)
+        return (mid - w)..(if (m == Metric.SPO2) minOf(mid + w, 100.0) else mid + w)
     }
 
     data class Debt(val hours: Double, val nights: Int, val target: Double)
@@ -43,8 +53,8 @@ object Insights {
     fun bedtimeSwing(days: Days, date: LocalDate): Double? {
         val v = values(days, Metric.BED, date.minusDays(13), date)
         if (v.size < 5) return null
-        val mid = median(v)
-        return v.map { abs(it - mid) }.average() * 60
+        val mid = usualBed(v)
+        return v.map { abs(apart(it, mid)) }.average() * 60
     }
 
     data class Target(val low: Int, val high: Int, val minutes: Int, val bpm: Int)
@@ -55,17 +65,19 @@ object Insights {
         val past = values(days, Metric.TRIMP, date.minusDays(28), date.minusDays(1)).map { 100 * (1 - exp(-it / 120)) }
         if (past.size < 14) return null
         val (a, b) = when { easy || recovery < 34 -> .1 to .35; recovery >= 67 -> .6 to .9; else -> .35 to .65 }
-        val lo = percentile(past, a); val hi = percentile(past, b)
+        // After quiet weeks the target would shrink to nothing and count as reached before you move.
+        val light = easy || recovery < 34
+        val lo = percentile(past, a).coerceAtLeast(if (light) 0.0 else 10.0); val hi = percentile(past, b).coerceAtLeast(if (light) 10.0 else 20.0)
         val left = (-120 * ln(1 - minOf(lo, 99.0) / 100) - (days[date]?.get(Metric.TRIMP) ?: 0.0)).coerceAtLeast(0.0)
         val (k, e) = if (p.male) .64 to 1.92 else .86 to 1.67
-        val rest = days[date]?.get(Metric.RHR) ?: 60.0
+        val rest = restFor(days, date)
         return Target(lo.toInt(), hi.toInt(), (left / (.55 * k * exp(.55 * e))).toInt(), (rest + .55 * (p.maxHr(date) - rest)).toInt())
     }
 
-    /** Last week's load against the three weeks before it. */
+    /** Last week's daily load against the last four weeks, that week included: the way the 0.8 and 1.3 limits are published. */
     fun loadRatio(days: Days, date: LocalDate): Double? {
         val now = values(days, Metric.TRIMP, date.minusDays(7), date.minusDays(1)); val base = values(days, Metric.TRIMP, date.minusDays(28), date.minusDays(8))
-        return if (now.size < 5 || base.size < 14 || base.average() <= 0) null else now.average() / base.average()
+        return if (now.size < 5 || base.size < 14 || base.average() <= 0) null else now.average() / (now + base).average()
     }
 
     data class Change(val metric: Metric, val now: Double, val before: Double, val notable: Boolean)

@@ -207,7 +207,8 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
         Text(when {
             recovery != null -> reason(recovery) + " " + st.advice
             missing > 0 -> "Learning your baseline: $missing more day${if (missing == 1) "" else "s"} needed"
-            else -> "No resting heart rate for this night. Was the band on?"
+            (day[Metric.RHR] ?: 0.0) <= 0 && (day[Metric.HRV] ?: 0.0) <= 0 -> "No resting heart rate for this night. Was the band on?"
+            else -> "Not enough earlier nights to compare with yet"
         }, style = body(18, Soft))
         val past = scores.filterKeys { it < date }.values.mapNotNull { it?.value }
         if (recovery != null || past.isNotEmpty()) {
@@ -293,7 +294,7 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
         val bed = Insights.bedtime(days, debt?.target ?: p.sleepNeedH, date)
         if (bed != null || target != null) Section("Today's plan") {
             target?.let { Line("Effort target", "${it.low} to ${it.high}", if (it.minutes > 0) "About ${it.minutes} min near ${it.bpm} bpm" else "You've reached it") }
-            bed?.let { Line("Be asleep by", clock(it), "For your usual wake time" + if (debt != null && debt.hours > .5) ", with a little catch-up" else "") }
+            bed?.let { Line("Be asleep by", if (Insights.tooLate(it)) "As soon as you can" else clock(it), "For your usual wake time" + if (debt != null && debt.hours > .5) ", with a little catch-up" else "") }
         }
     }
 
@@ -340,7 +341,7 @@ private fun shape(days: Days, p: Profile, date: LocalDate): List<Triple<String, 
     fun all(d: LocalDate): Map<String, Float> { val x = days[d].orEmpty(); return buildMap {
         Scoring.recovery(days, d, p.sleepNeedH)?.let { put("Recovery", it.value.toFloat()) }
         Scoring.sleep(days, d, p.sleepNeedH)?.let { put("Sleep", it.value.toFloat()) }
-        x[Metric.BED]?.let { b -> val usual = days.filterKeys { it < d && it >= d.minusDays(14) }.values.mapNotNull { it[Metric.BED] }; if (usual.size >= 5) put("Bedtime", (100 - abs(b - Insights.median(usual)) * 50).toFloat().coerceIn(0f, 100f)) }
+        Scoring.sleep(days, d, p.sleepNeedH)?.parts?.firstOrNull { it.of == 30 }?.let { put("Bedtime", it.score.toFloat()) }
         x[Metric.STEPS]?.let { put("Steps", (it / STEP_GOAL * 100).toFloat().coerceAtMost(100f)) }
         Scoring.effort(x)?.let { put("Effort", it.value.toFloat()) }
     } }
@@ -349,8 +350,8 @@ private fun shape(days: Days, p: Profile, date: LocalDate): List<Triple<String, 
 }
 
 /** Minutes today below zone 1 and in zones 1 to 5, from five-minute averages of the band's pulse, asleep time left out. */
-private fun zones(bins: List<Double?>, day: Map<Metric, Double>, p: Profile, date: LocalDate): List<Int> {
-    val rest = day[Metric.RHR] ?: 60.0; val top = p.maxHr(date); val out = IntArray(6)
+private fun zones(bins: List<Double?>, day: Map<Metric, Double>, rest: Double, p: Profile, date: LocalDate): List<Int> {
+    val top = p.maxHr(date); val out = IntArray(6)
     bins.forEachIndexed { i, v -> if (v != null && i / 12.0 >= (day[Metric.WAKE] ?: 0.0)) { val x = (v - rest) / (top - rest); out[if (x < .5) 0 else ((x - .4) * 10).toInt().coerceIn(1, 5)] += 5 } }
     return out.toList()
 }
@@ -452,6 +453,7 @@ private fun BodyAgeCard(vm: MainViewModel, p: Profile, date: LocalDate) {
             Column { Text(ageWords(r), style = body(17, Ink, 600)); Note("Your actual age is ${r.actual.f(1)}", Muted) }
         }
         r.factors.filter { it.years > .15 }.maxByOrNull { it.years }?.let { Note("Biggest thing to improve: ${it.name.lowercase()} (${it.detail})") }
+        Scoring.ageMissing(r).takeIf { it.isNotEmpty() }?.let { l -> Note("Left out, so counted as neutral: ${l.joinToString(", ") { if (it == l[0]) it else it.lowercase() }}." + if ("VO₂ max" in l) " The band doesn't measure VO₂ max. You can type one in." else "", Muted) }
         val most = r.factors.maxOf { abs(it.years) }
         r.factors.sortedByDescending { abs(it.years) }.forEach { f ->
             val t = f.years.f(1)
@@ -499,13 +501,13 @@ private fun SleepScreen(vm: MainViewModel, p: Profile) {
         day[Metric.AWAKE]?.let { add(Triple("Awake", it, Muted)) }
     }
     NapCard(vm, date, nap)
-    if (stages.size > 1) Panel("Sleep stages") { StageBar(stages); stages.forEach { (n, v, c) -> Line(n, hm(v), if (n == "Awake") null else "${(100 * v / slept).f(0)}% of your sleep", c) } }
+    if (stages.size > 1) Panel("Sleep stages") { StageBar(stages); stages.forEach { (n, v, c) -> Line(n, hm(v), if (n == "Awake") null else "${(100 * v / slept).f(0)}% of your sleep", c) }; Note("The band estimates these. Wrist trackers often miss short times awake.", Muted) }
     else day[Metric.AWAKE]?.let { Section("In bed") { Line(Metric.AWAKE.label, hm(it)) } }
     if (days.count { (d, v) -> d > date.minusDays(14) && d <= date && Metric.DEEP in v && Metric.REM in v && Metric.SLEEP in v } >= 2) Panel("What your nights were made of") { StageNights(days, date, p.sleepNeedH); Note("Dashed line: your need of ${hm(p.sleepNeedH)}. Tap a night to read it.", Muted) }
     vm.extras.nights[date]?.let { n ->
         if (n.stages.size > 1) Panel("Your night, step by step") {
             NightSteps(n.stages)
-            Line("Woke up", if (n.awake.isEmpty()) "Not once" else if (n.awake.size == 1) "1 time" else "${n.awake.size} times", if (n.awake.isEmpty()) "No time awake of a minute or more" else "${hm(n.awake.sumOf { it.minutes } / 60)} awake in all")
+            Line("Woke up", if (n.awake.isEmpty()) "Not once" else if (n.awake.size == 1) "1 time" else "${n.awake.size} times", if (n.awake.isEmpty()) "No time awake of a minute or more" else "${hm(n.awake.sumOf { it.minutes } / 60)} awake between falling asleep and getting up. ${n.awake.count { it.minutes >= 5 }} lasted 5 minutes or more")
             var every by rememberSaveable(date) { mutableStateOf(false) }; val list = if (every) n.awake else n.awake.sortedByDescending { it.minutes }.take(3).sortedBy { it.start }
             list.forEach { Line(clock(it.start.hour + it.start.minute / 60.0), "${maxOf(1, Math.round(it.minutes).toInt())} min") }
             if (n.awake.size > 3) Link(if (every) "Show the longest 3" else "Show all ${n.awake.size}") { every = !every }
@@ -521,7 +523,7 @@ private fun SleepScreen(vm: MainViewModel, p: Profile) {
         else {
             Line("Behind over ${debt.nights} nights", if (debt.hours < .25) "Nothing" else hm(debt.hours)); if (date == now) Line("Aim for tonight", hm(debt.target))
         }
-        if (date == now) bed?.let { Line("Be asleep by", clock(it), "For your usual wake time") }
+        if (date == now) bed?.let { Line("Be asleep by", if (Insights.tooLate(it)) "As soon as you can" else clock(it), "For your usual wake time") }
     }
     Panel("Your schedule") {
         if (days.any { it.key > today.minusDays(14) && Metric.BED in it.value }) SleepSchedule(days, today) else Note("Sleep times appear after the next night with the band.")
@@ -544,7 +546,7 @@ private fun NapCard(vm: MainViewModel, date: LocalDate, counted: Double?) {
     fun h(t: java.time.LocalDateTime) = clock(t.hour + t.minute / 60.0)
     Panel("Naps") {
         val sure = own != null || taken.filter { it.day == date }.let { l -> l.isEmpty() || l.all { it.exact } || (counted ?: 0.0) > l.sumOf { it.hours } + .05 }
-        counted?.let { Figure((if (sure) "" else "At least ") + hm(it), 44); Note(if (own != null) "You entered this. It counts in this day's sleep score and sleep bank." else "Counted in this day's sleep score and sleep bank.") }
+        counted?.let { Figure((if (sure) "" else "At least ") + hm(it), 44); Note(if (own != null) "You entered this. It counts in this day's sleep score and sleep bank." else if (vm.days[date]?.containsKey(Metric.SLEEP) == true) "Counted in this day's sleep score and sleep bank." else "Not counted yet: no night was recorded for this day.") }
         if (counted == null && taken.isEmpty()) Note("No nap found for this day.")
         taken.forEach { n -> Line("${h(n.start)} to ${h(n.end)}", hm(n.hours), when { n.day > date -> "After 6 pm, so it counts tomorrow"; n.start.toLocalDate() < date -> "The evening before"; !n.exact -> "Worked out from your breathing and pulse"; else -> null }) }
         if (own == null && counted != null && counted > taken.filter { it.day == date }.sumOf { it.hours } + .05) Note("The longer time was shared by NoiseFit.", Muted)
@@ -576,20 +578,20 @@ private fun ActivityScreen(vm: MainViewModel, p: Profile) {
         Note(target?.let { if (today != now) "The target was ${it.low} to ${it.high}." else "Today's target is ${it.low} to ${it.high}" + if (it.minutes > 0) ", about ${it.minutes} min near ${it.bpm} bpm." else ". You've reached it." } ?: "A daily target appears after 14 days of heart-rate load.")
         Scale(effort?.value, Tone.MOVE, (1L..30L).mapNotNull { Scoring.effort(days[today.minusDays(it)].orEmpty())?.value }, target?.let { it.low..maxOf(it.high, it.low + 2) }, "Effort ${effort?.value ?: "not available"} out of 100")
         if (target != null) Note("Striped: the day's target. Thin marks: the 30 days before.", Muted)
-        Insights.loadRatio(days, today)?.let { Line(if (today == now) "This week's load" else "Load in the week before", if (it < .8) "Lighter" else if (it <= 1.3) "Steady" else "Rising fast", "${it.f(1)}× the three weeks before") }
+        Insights.loadRatio(days, today)?.let { Line(if (today == now) "This week's load" else "Load in the week before", if (it < .8) "Lighter" else if (it <= 1.3) "Steady" else "Rising fast", "${it.f(1)}× your last four weeks") }
     }
     if (today == now) LivePanel(vm, p)
     (if (today == now) vm.pulse.keys.maxOrNull() else today.takeIf { it in vm.pulse })?.let { d -> vm.pulse.getValue(d).takeIf { v -> v.any { it != null } }?.let { v -> Panel("Heart rate, ${if (d == now) "today" else d.format(DAY)}") { PulseChart(v)
-        val busy = Findings.active(v, days[d]?.get(Metric.RHR) ?: 60.0, p.maxHr(d), days[d]?.get(Metric.WAKE)).sortedByDescending { it.minutes }.take(3).sortedBy { it.from }
+        val busy = Findings.active(v, Insights.restFor(days, d), p.maxHr(d), days[d]?.get(Metric.WAKE)).sortedByDescending { it.minutes }.take(3).sortedBy { it.from }
         busy.forEach { Line("Raised from ${clock(it.from / 12.0)}", "${it.minutes} min", "Average ${it.bpm.f(0)} bpm") }
         if (busy.isNotEmpty()) Note("Found by itself and already part of your effort. Exercise, heat or stress can all raise it.", Muted) } } }
-    vm.pulse[today]?.let { v -> zones(v, day, p, today).takeIf { it.sum() >= 30 }?.let { z -> Panel(if (today == now) "Time in each zone, today" else "Time in each zone") { ZoneBars(z); Note("From five-minute averages after waking, so short bursts may not show.", Muted) } } }
+    vm.pulse[today]?.let { v -> zones(v, day, Insights.restFor(days, today), p, today).takeIf { it.sum() >= 30 }?.let { z -> Panel(if (today == now) "Time in each zone, today" else "Time in each zone") { ZoneBars(z); Note("From five-minute averages after waking, so short bursts may not show.", Muted) } } }
     vm.extras.energy[today]?.let { e -> Panel("Body energy") { DayLine("Body energy", e, Tone.RECOVERY)
         Line("Highest", "${e.maxOf { it.second }}", e.maxBy { it.second }.first.let { clock(it.hour + it.minute / 60.0) }); Line("Lowest", "${e.minOf { it.second }}", e.minBy { it.second }.first.let { clock(it.hour + it.minute / 60.0) })
-        Note("The band's own estimate: rest fills it, effort and stress use it. It isn't part of your scores.", Muted) } }
+        Note("The band's own number, up to 100. It looks like its energy estimate, but how it's worked out isn't published. It isn't part of your scores.", Muted) } }
     vm.extras.stress[today]?.let { e -> Panel("Stress") { DayLine("Stress", e, Tone.HEART); Line("Average", e.map { it.second }.average().f(0), "Highest ${e.maxOf { it.second }} at ${e.maxBy { it.second }.first.let { clock(it.hour + it.minute / 60.0) }}")
         Findings.stressLevels(e.map { it.second }).forEach { (n, m) -> Line(n, hm(m / 60.0)) }
-        Note("The band's own estimate, from 0 to 100. Exercise and coffee raise it too. It isn't a medical reading.", Muted) } }
+        Note("The band's own estimate, up to 100. Exercise and coffee can raise it too. It isn't a medical reading.", Muted) } }
     vm.extras.sports.filter { it.start.toLocalDate() == today }.takeIf { it.isNotEmpty() }?.let { l -> Section("Noticed by your band") { l.forEach { x ->
         Line("${if (x.run) "Run" else if (x.walk) "Walk" else "Activity"}, ${clock(x.start.hour + x.start.minute / 60.0)}", "${x.minutes} min", listOfNotNull(x.steps.takeIf { it > 0 }?.let { "${steps(it.toDouble())} steps" }, x.kcal.takeIf { it > 0 }?.let { "$it kcal" }).joinToString(", ").ifEmpty { null }) } } }
     vm.extras.moved[today]?.let { m -> if (m.metres > 0 || m.kcal > 0 || m.hourly.any { it > 0 }) Panel("Movement, from the band") {
@@ -617,7 +619,7 @@ private fun LivePanel(vm: MainViewModel, p: Profile) {
     Panel(if (stuck) "Last heart rate" else "Live heart rate", if (live.running) "Recording" else null) {
         if (on || live.samples.isNotEmpty()) {
             Figure(bpm?.let { "$it bpm" } ?: "–", 64)
-            val rest = vm.days[LocalDate.now()]?.get(Metric.RHR) ?: 60.0
+            val rest = Insights.restFor(vm.days, LocalDate.now())
             if (vm.repLive) Note(vm.pulseWords, Muted)
             if (bpm != null && !stuck) Note(((bpm - rest) / (p.maxHr(LocalDate.now()) - rest)).let { x -> when { x < .5 -> "Easy, below zone 1"; x < .6 -> "Zone 1, warm-up"; x < .7 -> "Zone 2, steady"; x < .8 -> "Zone 3, moderate"; x < .9 -> "Zone 4, hard"; else -> "Zone 5, very hard" } })
             if (!stuck) LiveTrace(vm.trace)

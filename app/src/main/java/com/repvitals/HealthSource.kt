@@ -84,7 +84,7 @@ class HealthSource(private val context: Context) {
         sleep.filter { it !in inNight }.forEach { s ->
             val h = hours(s.startTime, s.endTime) - s.stages.filter { it.stage in AWAKE_STAGES }.sumOf { hours(it.startTime, it.endTime) }
             val to = RepProtocol.napDay(s.startTime.atZone(zone).toLocalDateTime())
-            if (h >= .15 && to >= first) days.getOrPut(to) { mutableMapOf() }.let { it[Metric.NAP] = (it[Metric.NAP] ?: 0.0) + h }
+            if (h >= .25 && to >= first) days.getOrPut(to) { mutableMapOf() }.let { it[Metric.NAP] = (it[Metric.NAP] ?: 0.0) + h }
         }
         byNight.forEach { (d, sessions) ->
             var asleep = 0.0; var awake = 0.0; var deep = 0.0; var rem = 0.0; var staged = true
@@ -102,20 +102,20 @@ class HealthSource(private val context: Context) {
             if (staged) { put(d, Metric.AWAKE, awake); if (deep + rem > 0) { put(d, Metric.DEEP, deep); put(d, Metric.REM, rem) } }
         }
 
-        /** Average over that day's sleep if any reading falls inside it, else over the whole day. */
-        fun <T> nightly(items: List<T>, m: Metric, time: (T) -> Instant, value: (T) -> Double) {
-            fun inSleep(t: Instant) = sleep.firstOrNull { t >= it.startTime && t <= it.endTime }
-            val night = items.mapNotNull { i -> inSleep(time(i))?.let { it.endTime.day() to value(i) } }.groupBy({ it.first }, { it.second })
-            items.groupBy({ time(it).day() }, value).forEach { (d, v) -> put(d, m, v.average()) }
+        fun night(t: Instant) = byNight.entries.firstOrNull { (_, l) -> l.any { t >= it.startTime && t <= it.endTime } }?.key // naps left out
+        /** Average over that day's night if any reading falls inside it, else over the whole day. */
+        fun <T> nightly(items: List<T>, m: Metric, whole: Boolean, time: (T) -> Instant, value: (T) -> Double) {
+            val night = items.mapNotNull { i -> night(time(i))?.let { it to value(i) } }.groupBy({ it.first }, { it.second })
+            if (whole) items.groupBy({ time(it).day() }, value).forEach { (d, v) -> put(d, m, v.average()) }
             night.forEach { (d, v) -> put(d, m, v.average()) }
         }
         // HRV runs lower while awake, so a daytime average would look like bad recovery. Use sleep readings only.
-        hrv.mapNotNull { h -> sleep.firstOrNull { h.time >= it.startTime && h.time <= it.endTime }?.let { it.endTime.day() to h.heartRateVariabilityMillis } }
+        hrv.mapNotNull { h -> night(h.time)?.let { it to h.heartRateVariabilityMillis } }
             .groupBy({ it.first }, { it.second }).forEach { (d, v) -> put(d, Metric.HRV, v.average()) }
-        nightly(resp, Metric.RESP, { it.time }, { it.rate })
+        nightly(resp, Metric.RESP, true, { it.time }, { it.rate })
         // NoiseFit leaves out every reading under 95 before sharing, and writes 95 when none are left: not usable.
-        nightly(spo2.filter { it.metadata.dataOrigin.packageName != "com.noisefit" }, Metric.SPO2, { it.time }, { it.percentage.value })
-        vo2.groupBy { it.time.day() }.forEach { (d, v) -> put(d, Metric.VO2MAX, v.map { it.vo2MillilitersPerMinuteKilogram }.average()) }
+        nightly(spo2.filter { it.metadata.dataOrigin.packageName != "com.noisefit" }, Metric.SPO2, false, { it.time }, { it.percentage.value })
+        vo2.filter { it.vo2MillilitersPerMinuteKilogram in Metric.VO2MAX.min..Metric.VO2MAX.max }.groupBy { it.time.day() }.forEach { (d, v) -> put(d, Metric.VO2MAX, v.map { it.vo2MillilitersPerMinuteKilogram }.average()) }
         exercise.groupBy { it.startTime.day() }.forEach { (d, v) -> put(d, Metric.EXERCISE, v.sumOf { hours(it.startTime, it.endTime) } * 60) }
 
         // Heart rate: if several apps wrote a day, use only the one with the most samples.
@@ -132,7 +132,7 @@ class HealthSource(private val context: Context) {
 
         if (profile != null) hrByDay.forEach { (d, s) ->
             if (Scoring.enough(s.map { it.second.toEpochMilli() }, d)) put(d, Metric.TRIMP, Scoring.trimp(
-                s.map { it.second.toEpochMilli() to it.third }, days[d]?.get(Metric.RHR) ?: 60.0, profile.maxHr(d), profile.male))
+                s.map { it.second.toEpochMilli() to it.third }, Insights.restFor(days, d), profile.maxHr(d), profile.male))
         }
 
         // Aggregation lets Health Connect remove phone/band double counting.

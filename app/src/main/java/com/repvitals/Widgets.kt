@@ -129,7 +129,7 @@ object Widgets {
                     val night = g.day[Metric.SLEEP]
                     if (night != null && deep != null && rem != null && night > deep + rem) stages(listOf(deep, rem, night - deep - rem), 18f, y, w - 36f, if (h < 135) 10f else 16f) else bar(18f, y + 4f, w - 36f, 8f, ((slept ?: 0.0) / g.need).toFloat(), main)
                     val aim = Insights.sleepDebt(g.days, g.need, g.today)?.target ?: g.need
-                    if (h >= 135) Insights.bedtime(g.days, aim, g.today)?.let { fit("Be asleep by ${clock(it)}", 18f, low - 2f, 15f, ink, 600, w - 36f) }
+                    if (h >= 135) Insights.bedtime(g.days, aim, g.today)?.let { fit(if (Insights.tooLate(it)) "Time to sleep" else "Be asleep by ${clock(it)}", 18f, low - 2f, 15f, ink, 600, w - 36f) }
                 }
                 Face.HEART -> {
                     val last = g.pulse.lastOrNull { it != null }; text("Heart rate" + (g.pulseAt?.let { " at $it" } ?: ""), 18f, 32f, 13f, muted, 500)

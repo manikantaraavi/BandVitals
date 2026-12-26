@@ -27,16 +27,16 @@ object Coach {
     fun slot(now: LocalDateTime = LocalDateTime.now()) = if (now.hour in 4..16) Slot.MORNING else Slot.EVENING
 
     /** Plain sentences, most important first. Empty when there is nothing to say yet. */
-    fun facts(days: Days, p: Profile, date: LocalDate, slot: Slot): List<String> {
+    fun facts(days: Days, p: Profile, date: LocalDate, slot: Slot, now: java.time.LocalTime = java.time.LocalTime.now()): List<String> {
         val day = days[date].orEmpty(); val out = mutableListOf<String>()
         val recovery = Scoring.recovery(days, date, p.sleepNeedH)
         val target = Insights.effortTarget(days, p, date, recovery?.value)
         val debt = Insights.sleepDebt(days, p.sleepNeedH, date)
         val bed = Insights.bedtime(days, debt?.target ?: p.sleepNeedH, date)
         if (slot == Slot.MORNING) {
-            val sleep = day[Metric.SLEEP] ?: return emptyList()
+            val night = day[Metric.SLEEP] ?: return emptyList(); val nap = day[Metric.NAP] ?: 0.0; val sleep = night + nap
             val score = Scoring.sleep(days, date, p.sleepNeedH)
-            out += "You slept ${hm(sleep)}" + (score?.let { ", a sleep score of ${it.value}." } ?: ".")
+            out += "You slept ${hm(night)}" + (if (nap > 0) " and napped ${hm(nap)}" else "") + (score?.let { ", a sleep score of ${it.value}." } ?: ".")
             val drifting = Findings.togetherText(days, date)?.also { out += it }
             if (p.sleepNeedH - sleep > .5) out += "That is ${hm(p.sleepNeedH - sleep)} less than your need."
             if (drifting != null) recovery?.let { out += "Recovery is ${it.value}." }
@@ -53,7 +53,7 @@ object Coach {
             day[Metric.STEPS]?.let { s -> out += "You have walked ${steps(s)} steps today" + if (s < Goals.steps) ", ${steps(Goals.steps - s)} short of ${steps(Goals.steps.toDouble())}." else ", past ${steps(Goals.steps.toDouble())}." }
             Scoring.effort(day)?.let { e -> out += "Effort is ${e.value} so far" + (target?.let { if (e.value < it.low) ", under today's target of ${it.low} to ${it.high}." else if (e.value > it.high) ", above today's target of ${it.low} to ${it.high}." else ", inside today's target." } ?: ".") }
             if (out.isEmpty() && bed == null) return emptyList()
-            bed?.let { out += "Try to be asleep by ${clock(it)}." }
+            bed?.let { out += if (Insights.tooLate(it, now)) "Try to sleep as soon as you can." else "Try to be asleep by ${clock(it)}." }
             debt?.takeIf { it.hours >= 1 }?.let { out += "You are ${hm(it.hours)} behind on sleep over ${it.nights} nights." }
         }
         return out

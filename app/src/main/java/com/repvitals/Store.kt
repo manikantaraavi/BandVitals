@@ -24,6 +24,8 @@ data class Saved(
     val phone: Days = emptyMap(),
     /** Every step the phone counted, worn or not. */
     val phoneAll: Days = emptyMap(),
+    /** Two-minute morning checks. Any reading of the night itself is better, whenever it arrives. */
+    val check: Days = emptyMap(),
 ) {
     private fun Days.steps(d: LocalDate) = this[d]?.get(Metric.STEPS) ?: 0.0
     private fun bandSteps(d: LocalDate) = maxOf(band.steps(d), history.steps(d))
@@ -34,10 +36,11 @@ data class Saved(
      */
     fun with(read: Days, steps: PhoneDays, final: Boolean): Saved {
         val next = copy(band = band + read.mapValues { (d, v) ->
-            val old = band[d].orEmpty()
-            val new = if (isNap(old, v)) v - SLEEP_SET + (Metric.NAP to maxOf(v.getValue(Metric.SLEEP), v[Metric.NAP] ?: 0.0)) else if (Metric.AWAKE in old && Metric.AWAKE !in v) v - SLEEP_SET else v // keep the full record over an estimate
+            // Older versions could file a lone afternoon nap as the night.
+            val old = band[d].orEmpty().let { o -> if (Metric.NAP in v && Metric.SLEEP !in v && Metric.AWAKE !in v && (o[Metric.SLEEP] ?: 9.0) < 3 && o[Metric.BED]?.let { it >= 9 && it < 21 } == true) o - SLEEP_SET else o }
+            val new = if (isNap(old, v)) v - SLEEP_SET - NIGHT_SET.filter { it in old }.toSet() + (Metric.NAP to maxOf(v.getValue(Metric.SLEEP), v[Metric.NAP] ?: 0.0)) else if (Metric.AWAKE in old && Metric.AWAKE !in v) v - SLEEP_SET else v // keep the full record over an estimate
             // A full reading that no longer has a load, HRV or nap for the day replaces the older one that did.
-            (if (v.size > 1) (if (Metric.SLEEP in new) old - SLEEP_SET else old) - (setOf(Metric.TRIMP, Metric.HRV, Metric.NAP) - v.keys) else old) + new.mapValues { (m, x) -> if (m == Metric.STEPS) maxOf(x, old[m] ?: 0.0) else x }
+            (if (v.size > 1) (if (Metric.SLEEP in new) old - SLEEP_SET else old) - (setOf(Metric.TRIMP, Metric.HRV, Metric.NAP) - v.keys - (if (isNap(old, v)) setOf(Metric.HRV) else emptySet())) else old) + new.mapValues { (m, x) -> if (m == Metric.STEPS) maxOf(x, old[m] ?: 0.0) else x }
         })
         val kept = phone.mapValues { (d, m) -> m + (Metric.STEPS to (bandSteps(d) + (m[Metric.STEPS] ?: 0.0) - next.bandSteps(d)).coerceAtLeast(0.0)) }
         return next.copy(phone = if (final) phone + steps.extra else steps.extra + kept,
@@ -57,8 +60,8 @@ data class Saved(
         sleepSource(d) === band[d] && Metric.AWAKE !in band[d].orEmpty()
 
     /** Manual entries win, then the band itself, then Health Connect, then imported history. Live load and synced load may cover the same workout, so take the larger. */
-    fun merged(): Days = (synced.keys + band.keys + manual.keys + live.keys + history.keys + phone.keys + phoneAll.keys).associateWith { d ->
-        val s = (history[d].orEmpty() + synced[d].orEmpty() + band[d].orEmpty()).toMutableMap()
+    fun merged(): Days = (synced.keys + band.keys + manual.keys + live.keys + history.keys + phone.keys + phoneAll.keys + check.keys).associateWith { d ->
+        val s = (check[d].orEmpty() + history[d].orEmpty() + synced[d].orEmpty() + band[d].orEmpty()).toMutableMap()
         // The band's HRV only stands in where NoiseFit's own value is missing.
         (history[d]?.get(Metric.HRV) ?: synced[d]?.get(Metric.HRV))?.let { s[Metric.HRV] = it }
         // Never mix one source's sleep total with another's stages.
@@ -72,6 +75,8 @@ data class Saved(
         val m = manual[d].orEmpty()
         // A hand-entered sleep time makes the synced stage breakdown inconsistent, so drop it.
         if (Metric.SLEEP in m) s -= setOf(Metric.DEEP, Metric.REM, Metric.AWAKE)
+        // More hours than the recorded times can hold: those times were wrong too.
+        m[Metric.SLEEP]?.let { h -> val a = s[Metric.BED]; val b = s[Metric.WAKE]; if (a != null && b != null && h > b - a + .25) s -= setOf(Metric.BED, Metric.WAKE) }
         s + m
     }
 }
@@ -92,7 +97,7 @@ class Store(context: Context) {
         fun layer(k: String): Days = days(o, k) { skipped++ }
         val p = runCatching { profile(o) }.getOrElse { skipped++; null }
         val s = Saved(profile = p, synced = layer("synced"), manual = layer("manual"), live = layer("live"), band = layer("band"),
-            bandAddress = if (o.has("bandAddress")) o.optString("bandAddress") else null, history = layer("history"), phone = layer("phone"), phoneAll = layer("phoneAll"))
+            bandAddress = if (o.has("bandAddress")) o.optString("bandAddress") else null, history = layer("history"), phone = layer("phone"), phoneAll = layer("phoneAll"), check = layer("check"))
         return Opened(s, skipped, false)
     }
     /** Keeps a damaged file for later instead of writing over it, and returns yesterday's copy if the file was lost completely. */
@@ -124,7 +129,7 @@ class Store(context: Context) {
             o.put("profile", JSONObject().put("birth", it.birth.toString()).put("male", it.male)
                 .put("height", it.heightCm).put("weight", it.weightKg).put("need", it.sleepNeedH))
         }
-        o.put("synced", json(s.synced)).put("manual", json(s.manual)).put("live", json(s.live)).put("band", json(s.band)).put("history", json(s.history)).put("phone", json(s.phone)).put("phoneAll", json(s.phoneAll))
+        o.put("synced", json(s.synced)).put("manual", json(s.manual)).put("live", json(s.live)).put("band", json(s.band)).put("history", json(s.history)).put("phone", json(s.phone)).put("phoneAll", json(s.phoneAll)).put("check", json(s.check))
         s.bandAddress?.let { o.put("bandAddress", it) }
         // Write a full copy, then swap it in, so a crash mid-save can't corrupt the existing data.
         val tmp = File(file.path + ".tmp")

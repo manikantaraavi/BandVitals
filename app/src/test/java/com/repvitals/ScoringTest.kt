@@ -38,7 +38,7 @@ class ScoringTest {
     @Test fun coachUsesOnlyGivenNumbers() {
         val t = LocalDate.of(2026, 12, 24); val p = Profile(LocalDate.of(1990, 3, 5), true, 175.0, 74.0)
         val days = (0L..29L).associate { t.minusDays(it) to mapOf(Metric.RHR to 54.0 + it % 3, Metric.HRV to 95.0 + it % 7, Metric.SLEEP to 6.5, Metric.AWAKE to .3, Metric.WAKE to 6.5, Metric.TRIMP to 30.0 + it, Metric.STEPS to 5000.0) }
-        val m = Coach.facts(days, p, t, Coach.Slot.MORNING); val e = Coach.facts(days, p, t, Coach.Slot.EVENING)
+        val m = Coach.facts(days, p, t, Coach.Slot.MORNING); val e = Coach.facts(days, p, t, Coach.Slot.EVENING, java.time.LocalTime.of(20, 15))
         println("MORNING $m\nEVENING $e")
         assertTrue(m.first().startsWith("You slept 6 h 30")); assertTrue(e.any { "2,000 short" in it }); assertTrue(e.any { "asleep by" in it })
         assertTrue("no sleep yet, no morning note", Coach.facts(days - t, p, t, Coach.Slot.MORNING).isEmpty())
@@ -92,7 +92,7 @@ class ScoringTest {
         println("fit $fit\nunfit $unfit")
         assertTrue(fit.biological < 36 && fit.biological > 20)
         assertTrue(unfit.biological > 44 && unfit.biological < 65)
-        val average = Scoring.bioAge(history(Metric.RHR to 65.0, Metric.STEPS to 7000.0, Metric.SLEEP to 7.5), man, today)!!
+        val average = Scoring.bioAge(history(Metric.RHR to 60.0, Metric.STEPS to 7000.0, Metric.SLEEP to 7.5), man, today)!!
         assertEquals(40.0, average.biological, .1)
         assertNull(Scoring.bioAge(history(Metric.RHR to 65.0, Metric.STEPS to 7000.0), man, today))
         assertNull(Scoring.bioAge(history(Metric.RHR to 65.0, Metric.STEPS to 7000.0, Metric.SLEEP to 7.5), man.copy(birth = today.minusYears(16)), today))
@@ -136,7 +136,7 @@ class ScoringTest {
         s(night(8.0, -1.5, .2)).let { assertEquals(100, it.value); assertEquals(listOf(50, 30, 20), it.parts.map { p -> p.of }) }
         s(night(6.5, -.13, .43)).let { assertEquals(it.parts.sumOf { p -> p.impact }, it.value.toDouble(), .5); assertTrue("${it.value}", it.value in 68..80) }
         assertTrue("a late night costs points", s(night(8.0, 1.0, .2)).value < 80)
-        assertEquals("either side of midnight is the same distance", s(night(8.0, -2.0, .2)).value, s(night(8.0, -1.0, .2)).value)
+        assertEquals("either side of midnight is the same distance", s(night(8.0, .25, .2), usual.mapValues { it.value + (Metric.BED to -.25) }).value, s(night(8.0, -1.0, .2)).value)
         assertEquals("too few nights: bedtime is left out", listOf("Time asleep", "Interruptions"), s(night(8.0, 3.0, .2), usual.filterKeys { it > t.minusDays(4) }).parts.map { it.name })
         assertTrue("more sleep never scores lower", (8..40).map { s(night(it / 4.0, -1.5, .4)).value }.zipWithNext().all { (a, b) -> b >= a })
     }

@@ -30,7 +30,7 @@ object Findings {
     /** Stretches of 15 minutes or more at half your heart-rate reserve or higher, since waking. [bins] are five minutes each. */
     fun active(bins: List<Double?>, rest: Double, maxHr: Double, wake: Double?): List<Active> {
         val on = bins.indices.filter { i -> i / 12.0 >= (wake ?: 0.0) && bins[i]?.let { (it - rest) / (maxHr - rest) >= .5 } == true }
-        return runs(on, 2).filter { it.size >= 3 }.map { r -> Active(r.first(), (r.last() - r.first() + 1) * 5, r.map { bins[it]!! }.average()) }
+        return runs(on, 2).filter { it.size >= 3 }.map { r -> Active(r.first(), (r.last() - r.first() + 1) * 5, (r.first()..r.last()).mapNotNull { bins[it] }.average()) }
     }
     /** Half an hour or more without a pulse, as start and end bins. Time after the last reading isn't known yet, so it doesn't count. */
     fun gaps(bins: List<Double?>, over: Boolean): List<IntRange> {
@@ -105,8 +105,8 @@ object Findings {
         return if (abs(s) < .75) null else "At weekends the middle of your sleep is about ${hm(five(abs(s)))} ${if (s > 0) "later" else "earlier"} than on weekdays."
     }
     fun lateNights(days: Days, d: LocalDate): String? {
-        val n = nights(days, d, 60).ifEmpty { return null }; val m = Insights.median(n.values.map { it.getValue(Metric.BED) })
-        val late = n.filterValues { it.getValue(Metric.BED) >= m + .75 }; val usual = n.filterValues { abs(it.getValue(Metric.BED) - m) <= .5 }
+        val n = nights(days, d, 60).ifEmpty { return null }; val m = Insights.usualBed(n.values.map { it.getValue(Metric.BED) })
+        val late = n.filterValues { Insights.apart(it.getValue(Metric.BED), m) >= .75 }; val usual = n.filterValues { abs(Insights.apart(it.getValue(Metric.BED), m)) <= .5 }
         fun med(x: Map<LocalDate, Map<Metric, Double>>, k: Metric) = Insights.median(x.values.map { it.getValue(k) })
         if (late.size < 5 || usual.size < 10) return null
         val a = late.filterKeys { !weekend(it) }; val b = usual.filterKeys { !weekend(it) }
@@ -118,7 +118,7 @@ object Findings {
         var x = if (days[d]?.recorded() == true) d else d.minusDays(1); var run = 0; var skipped = 0
         while (skipped < 3 && run < 60) {
             val bed = days[x]?.takeIf { it.recorded() }?.get(Metric.BED); val past = days.filterKeys { it < x && it >= x.minusDays(14) }.values.mapNotNull { it[Metric.BED] }
-            if (bed == null || past.size < 5) skipped++ else if (abs(bed - Insights.median(past)) <= .5) { run++; skipped = 0 } else break
+            if (bed == null || past.size < 5) skipped++ else if (abs(Insights.apart(bed, Insights.usualBed(past))) <= .5) { run++; skipped = 0 } else break
             x = x.minusDays(1)
         }
         return if (run >= 3) "You have fallen asleep within 30 minutes of your usual time on $run recorded nights in a row." else null

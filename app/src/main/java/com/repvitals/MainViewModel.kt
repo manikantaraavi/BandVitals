@@ -335,14 +335,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun saveMorningCheck() {
         val today = LocalDate.now()
-        val v = saved.manual[today].orEmpty().toMutableMap()
+        val v = saved.check[today].orEmpty().toMutableMap()
         // A whole night says more than two minutes awake, so a check only fills what the night left empty.
-        val night = days[today].orEmpty().keys - v.keys
-        val rhr = if (Metric.RHR in night) null else percentile(live.samples.map { it.second }, .10)
-        val hrv = if (Metric.HRV in night) null else Scoring.rmssd(live.rr)
+        val night = saved.copy(check = emptyMap()).merged()[today].orEmpty().keys
+        val rhr = if (Metric.RHR in night || live.samples.isEmpty()) null else percentile(live.samples.map { it.second }, .10).takeIf { it in Metric.RHR.min..Metric.RHR.max }
+        val hrv = if (Metric.HRV in night) null else Scoring.rmssd(live.rr)?.takeIf { it in Metric.HRV.min..Metric.HRV.max }
         if (rhr != null) v[Metric.RHR] = rhr
         if (hrv != null) v[Metric.HRV] = hrv
-        if (rhr != null || hrv != null) setManual(today, v)
+        if (rhr != null || hrv != null) update(saved.copy(check = saved.check + (today to v.toMap())))
         message = if (rhr == null) (if (hrv != null) "Saved HRV. Resting HR from last night was kept, because it's more reliable." else "Last night's readings were kept, because they're more reliable than a short check.") else if (hrv != null) "Saved resting HR and HRV for today" else "Saved resting HR. This sensor sent no beat-to-beat data, so HRV couldn't be measured."
         discardLive()
     }
@@ -350,7 +350,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun saveWorkout() {
         val p = saved.profile ?: return
         val today = LocalDate.now()
-        val load = Scoring.trimp(live.samples, days[today]?.get(Metric.RHR) ?: 60.0, p.maxHr(today), p.male, capMin = .5)
+        val load = Scoring.trimp(live.samples, Insights.restFor(days, today), p.maxHr(today), p.male, capMin = .5)
         val old = saved.live[today]?.get(Metric.TRIMP) ?: 0.0
         update(saved.copy(live = saved.live + (today to mapOf(Metric.TRIMP to old + load))))
         message = "Workout added to today's effort"

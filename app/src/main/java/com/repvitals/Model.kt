@@ -28,6 +28,9 @@ enum class Metric(val label: String, val unit: String, val decimals: Int, val mi
 
 val SLEEP_SET = setOf(Metric.SLEEP, Metric.DEEP, Metric.REM, Metric.AWAKE, Metric.BED, Metric.WAKE)
 
+/** Readings that belong to the night, which a nap may not replace. */
+val NIGHT_SET = setOf(Metric.RHR, Metric.HRV, Metric.RESP, Metric.SPO2, Metric.SKIN_TEMP)
+
 /** True when [later] is a separate, shorter sleep after [night]: a nap, not a new version of the night. */
 fun isNap(night: Map<Metric, Double>, later: Map<Metric, Double>): Boolean {
     val woke = night[Metric.WAKE] ?: return false; val slept = night[Metric.SLEEP] ?: return false
