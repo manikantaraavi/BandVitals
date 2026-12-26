@@ -115,7 +115,8 @@ class HealthSource(private val context: Context) {
         hrv.mapNotNull { h -> sleep.firstOrNull { h.time >= it.startTime && h.time <= it.endTime }?.let { it.endTime.day() to h.heartRateVariabilityMillis } }
             .groupBy({ it.first }, { it.second }).forEach { (d, v) -> put(d, Metric.HRV, v.average()) }
         nightly(resp, Metric.RESP, { it.time }, { it.rate })
-        nightly(spo2, Metric.SPO2, { it.time }, { it.percentage.value })
+        // NoiseFit leaves out every reading under 95 before sharing, and writes 95 when none are left: not usable.
+        nightly(spo2.filter { it.metadata.dataOrigin.packageName != "com.noisefit" }, Metric.SPO2, { it.time }, { it.percentage.value })
         vo2.groupBy { it.time.day() }.forEach { (d, v) -> put(d, Metric.VO2MAX, v.map { it.vo2MillilitersPerMinuteKilogram }.average()) }
         exercise.groupBy { it.startTime.day() }.forEach { (d, v) -> put(d, Metric.EXERCISE, v.sumOf { hours(it.startTime, it.endTime) } * 60) }
 

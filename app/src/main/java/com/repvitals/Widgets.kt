@@ -44,9 +44,9 @@ class Glance(val days: Days, val profile: Profile?, val today: LocalDate, val fr
     val easy = recovery != null && Findings.together(days, today) != null
     companion object {
         fun read(c: Context): Glance {
-            val today = LocalDate.now(); val saved = Store(c).load(); val raw = RepRaw(c); val from = today.minusDays(30); val all = raw.load(from)
+            val today = LocalDate.now(); val saved = Store(c).load(); val raw = RepRaw(c); val from = today.minusDays(30); val all = raw.load(from.minusDays(1)); Goals.load(c)
             // Readings the hourly job collected count too, although only the open app stores them.
-            val s = if (saved.profile == null) saved else saved.with(Calibrate.days(c, all, saved).first, PhoneSteps(c).unworn(emptyList(), all, from, raw.stepsRead()), false)
+            val s = if (saved.profile == null) saved else saved.with(Calibrate.days(c, all, saved, from).first, PhoneSteps(c).unworn(emptyList(), all, from, raw.stepsRead()), false)
             val beats = all.lastOrNull { it.metric == RepProtocol.M_HR && it.date == today }?.let { x -> RepProtocol.slots(x).filter { it.second in 25..240 } }.orEmpty()
             val bins = beats.groupBy({ (it.first.hour * 60 + it.first.minute) / 10 }, { it.second })
             return Glance(s.merged(), s.profile, today, s.fromPhone(today), List(144) { bins[it]?.average() }, beats.lastOrNull()?.let { clock(it.first.hour + it.first.minute / 60.0) },
@@ -106,7 +106,7 @@ object Widgets {
                     fit(word(g), 18f, low - (if (h > 130 && g.read != null) 18f else 0f), 16f, ink, 600, mid - 26f)
                     if (h > 130 && g.read != null) text("Band ${g.read}", 18f, low, 12f, muted, 400)
                     val rows = listOf(Triple("Sleep", g.sleep?.value?.toString(), (g.sleep?.value ?: 0) / 100f to Tone.NIGHT), Triple("Effort", g.effort?.value?.toString(), (g.effort?.value ?: 0) / 100f to Tone.MOVE),
-                        Triple("Steps", g.steps?.let(::steps), ((g.steps ?: 0.0) / 7000).toFloat() to Tone.MOVE))
+                        Triple("Steps", g.steps?.let(::steps), ((g.steps ?: 0.0) / Goals.steps).toFloat() to Tone.MOVE))
                     val gap = (h - 28f) / 3
                     rows.forEachIndexed { i, (n, v, p) -> val y = 14f + gap * i + gap * .52f; text(n, mid, y, 14f, muted, 500); text(v ?: "–", r, y, 18f, ink, 600, right = true); bar(mid, y + gap * .16f, r - mid, 6f, p.first, p.second) }
                 }
@@ -118,7 +118,7 @@ object Widgets {
                 Face.STEPS -> {
                     text("Steps", 18f, 32f, 13f, muted, 500); age(g, w); figure(g.steps?.let(::steps) ?: "–", 18f, 66f, if (w < 150) 28f else 34f, ink)
                     val extra = g.fromPhone >= 1; if (extra) fit("${steps(g.fromPhone)} from phone", 18f, 84f, 12f, muted, 400, w - 36f)
-                    val vals = (6L downTo 0L).map { g.days[g.today.minusDays(it)]?.get(Metric.STEPS) ?: 0.0 }; val top = maxOf(vals.max(), 7000.0); val y0 = if (extra) 94f else 80f; val room = low - y0; val step = (w - 36f) / 7
+                    val vals = (6L downTo 0L).map { g.days[g.today.minusDays(it)]?.get(Metric.STEPS) ?: 0.0 }; val top = maxOf(vals.max(), Goals.steps.toDouble()); val y0 = if (extra) 94f else 80f; val room = low - y0; val step = (w - 36f) / 7
                     if (room > 16) vals.forEachIndexed { i, v -> val bh = (room * v / top).toFloat().coerceAtLeast(3f); column(18f + step * i + 2f, low - bh, step - 4f, bh, main, i == 6) }
                 }
                 Face.SLEEP -> {

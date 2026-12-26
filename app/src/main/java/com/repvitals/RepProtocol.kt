@@ -21,6 +21,11 @@ object RepProtocol {
 
     const val M_ACTIVITY = 0; const val M_HR = 2; const val M_SPO2 = 4; const val M_TEMP = 8
     const val M_SLEEP = 15; const val M_NAP = 16; const val M_BATTERY = 23; const val M_SPORT = 20; const val M_STRESS = 22; const val M_BREATH = 19; const val M_21 = 21; const val M_27 = 27
+    /** Sensible moments, 2020 to 2100: a damaged record can hold any number. */
+    private val MOMENTS = 1_600_000_001L..4_102_444_800L
+    /** One value per slot of the day. */
+    val SLOTTED = setOf(M_HR, M_SPO2, M_TEMP, M_BREATH, M_21, M_STRESS, M_BATTERY, M_27)
+
     /** Sleep first: it is what NoiseFit clears first. */
     val WANTED = listOf(M_SLEEP, M_NAP, M_BREATH, M_HR, M_ACTIVITY, M_SPO2, M_TEMP, M_27, M_21, M_STRESS, M_SPORT, M_BATTERY)
 
@@ -176,6 +181,29 @@ object RepProtocol {
         else -> slots(s, if (s.metric == M_TEMP) 2 else 1).size
     }
 
+    /**
+     * The new reply with slots it lacks filled in from the old one, or null if the two don't line up. A band cleared at noon
+     * sends only the afternoon, and neither half may be lost.
+     */
+    fun mergeSlots(old: ByteArray, new: ByteArray): ByteArray? {
+        val a = decodeSeries(old) ?: return null; val b = decodeSeries(new) ?: return null
+        if (a.date != b.date || a.metric != b.metric || b.metric !in SLOTTED) return null
+        val x = a.body.bytes(3) ?: a.body.bytes(2) ?: return null; val y = b.body.bytes(3) ?: b.body.bytes(2) ?: return null
+        val w = if (b.metric == M_TEMP) 2 else 1
+        if (x.size != y.size || y.size < 24) return null
+        fun empty(v: ByteArray, i: Int) = (0 until w).all { v[i + it].toInt() == 0 } || (0 until w).all { v[i + it].toInt() and 0xff == 0xff }
+        val m = y.copyOf()
+        for (i in 0..m.size - w step w) if (empty(y, i) && !empty(x, i)) x.copyInto(m, i, i, i + w)
+        val at = (0..new.size - y.size).firstOrNull { o -> y.indices.all { new[o + it] == y[it] } } ?: return null
+        val whole = new.copyOf().also { m.copyInto(it, at) }
+        // Only trust the result if it reads back as intended.
+        return whole.takeIf { decodeSeries(it)?.let { s -> s.date == b.date && s.metric == b.metric && (s.body.bytes(3) ?: s.body.bytes(2)).contentEquals(m) } == true }
+    }
+
+    /** Start and end of everything in a list of naps or walks. */
+    fun spans(s: Series): List<Pair<LocalDateTime, LocalDateTime>> = ZoneId.systemDefault().let { z ->
+        if (s.metric == M_NAP) decodeNaps(s, z).map { it.start to it.end } else sports(listOf(s), z).map { it.start to it.start.plusMinutes(it.minutes.toLong()) } }
+
     fun steps(s: Series): Int {
         val sum = s.body.bytes(3)?.let { b -> (0 until b.size / 2).sumOf { val v = ((b[2 * it].toInt() and 0xff) shl 8) or (b[2 * it + 1].toInt() and 0xff); if (v == 0xffff) 0 else v } }
         return s.body.num(9)?.toInt()?.takeIf { it > 0 } ?: sum ?: 0
@@ -228,7 +256,7 @@ object RepProtocol {
     fun decodeSleep(s: Series, zone: ZoneId): Night? {
         val f = s.body
         if ((f.num(2) ?: 0) == 0L) return null
-        fun t(n: Int) = f.num(n)?.takeIf { it > 1_600_000_000 }?.let { java.time.Instant.ofEpochSecond(it).atZone(zone).toLocalDateTime() }
+        fun t(n: Int) = f.num(n)?.takeIf { it in MOMENTS }?.let { java.time.Instant.ofEpochSecond(it).atZone(zone).toLocalDateTime() }
         val start = t(3) ?: return null
         val end = t(4) ?: return null
         fun h(n: Int) = (f.num(n) ?: 0) / 3600.0
@@ -253,7 +281,7 @@ object RepProtocol {
     /** The band's own list of naps: asleep, awake, and seconds slept. */
     fun decodeNaps(s: Series, zone: ZoneId): List<Nap> = s.body.msg(2).orEmpty().filter { it.n == 1 && it.b != null }.mapNotNull { f ->
         val n = parse(f.b!!) ?: return@mapNotNull null
-        fun t(i: Int) = n.num(i)?.takeIf { it > 1_600_000_000 }?.let { java.time.Instant.ofEpochSecond(it).atZone(zone).toLocalDateTime() }
+        fun t(i: Int) = n.num(i)?.takeIf { it in MOMENTS }?.let { java.time.Instant.ofEpochSecond(it).atZone(zone).toLocalDateTime() }
         val a = t(2) ?: return@mapNotNull null; val b = t(3) ?: return@mapNotNull null
         val span = java.time.Duration.between(a, b).seconds / 3600.0
         if (span !in .1..8.0) null else Nap(a, b, ((n.num(4) ?: 0) / 3600.0).takeIf { it in .1..span * 1.05 } ?: span, true)
@@ -264,7 +292,7 @@ object RepProtocol {
     /** The night step by step. */
     fun decodeStages(s: Series, zone: ZoneId): List<Stage> = s.body.msg(14).orEmpty().filter { it.n == 1 && it.b != null }.mapNotNull { f ->
         val n = parse(f.b!!) ?: return@mapNotNull null
-        val a = n.num(1)?.takeIf { it > 1_600_000_000 } ?: return@mapNotNull null; val len = n.num(2)?.takeIf { it in 1..36_000 } ?: return@mapNotNull null
+        val a = n.num(1)?.takeIf { it in MOMENTS } ?: return@mapNotNull null; val len = n.num(2)?.takeIf { it in 1..36_000 } ?: return@mapNotNull null
         val k = (n.num(3) ?: 0).toInt().takeIf { it in 0..3 } ?: return@mapNotNull null
         fun t(x: Long) = java.time.Instant.ofEpochSecond(x).atZone(zone).toLocalDateTime()
         Stage(t(a), t(a + len), k)
@@ -283,8 +311,9 @@ object RepProtocol {
     /** Walks and runs the band noticed by itself. */
     data class Sport(val start: LocalDateTime, val minutes: Int, val run: Boolean, val walk: Boolean, val steps: Int, val kcal: Int)
     fun sports(all: List<Series>, zone: ZoneId = ZoneId.systemDefault()): List<Sport> = all.filter { it.metric == M_SPORT }.flatMap { s -> s.body.msg(2).orEmpty().filter { it.n == 1 && it.b != null }.mapNotNull { f ->
-        val n = parse(f.b!!) ?: return@mapNotNull null; val a = n.num(3)?.takeIf { it > 1_600_000_000 } ?: return@mapNotNull null; val len = n.num(4)?.takeIf { it in 60..86_400 } ?: return@mapNotNull null
-        Sport(java.time.Instant.ofEpochSecond(a).atZone(zone).toLocalDateTime(), (len / 60).toInt(), n.num(1) == 2L, n.num(1) == 1L, (n.num(5) ?: 0).toInt(), (n.num(6) ?: 0).toInt()) } }.distinctBy { it.start }.sortedBy { it.start }
+        val n = parse(f.b!!) ?: return@mapNotNull null; val a = n.num(3)?.takeIf { it in MOMENTS } ?: return@mapNotNull null; val len = n.num(4)?.takeIf { it in 60..86_400 } ?: return@mapNotNull null
+        Sport(java.time.Instant.ofEpochSecond(a).atZone(zone).toLocalDateTime(), (len / 60).toInt(), n.num(1) == 2L, n.num(1) == 1L, (n.num(5) ?: 0).toInt(), (n.num(6) ?: 0).toInt()) } }.sortedByDescending { it.minutes }
+        .fold(mutableListOf<Sport>()) { l, x -> if (l.none { it.start < x.start.plusMinutes(x.minutes.toLong()) && x.start < it.start.plusMinutes(it.minutes.toLong()) }) l += x; l }.sortedBy { it.start }
 
     /** The band's own day total of metres walked and calories burned. */
     data class Moved(val metres: Int, val kcal: Int, val hourly: List<Int>)
@@ -318,7 +347,7 @@ object RepProtocol {
     /** The bare shape of a sleep record, to compare with NoiseFit when a nap is missing. */
     fun outline(s: Series, zone: ZoneId = ZoneId.systemDefault()): String = s.body.joinToString(", ") { f -> "${f.n}: " + when {
         f.b != null -> "${f.b.size} bytes"
-        f.v > 1_600_000_000 -> java.time.Instant.ofEpochSecond(f.v).atZone(zone).format(java.time.format.DateTimeFormatter.ofPattern("d MMM HH:mm"))
+        f.v in MOMENTS -> java.time.Instant.ofEpochSecond(f.v).atZone(zone).format(java.time.format.DateTimeFormatter.ofPattern("d MMM HH:mm"))
         else -> "${f.v}" } }
 
     /** Decodes everything held for a set of days. Heart rate from the evening before counts towards a night. */
@@ -343,13 +372,15 @@ object RepProtocol {
             n.values.forEach { (m, v) -> put(d, m, v) }
         }
         // The nap list and the sleep records may describe the same nap once each.
-        of(M_NAP).flatMap { decodeNaps(it, it.zone ?: zone) }.forEach { n -> if (naps.none { it.meets(n) } && nights.values.none { n.start < it.second && it.first < n.end }) naps += n }
+        of(M_NAP).flatMap { decodeNaps(it, it.zone ?: zone) }.sortedByDescending { it.hours }.forEach { n -> if (naps.none { it.meets(n) } && nights.values.none { n.start < it.second && it.first < n.end }) naps += n }
         // Breathing is recorded only while asleep, so it marks the night if NoiseFit already took the sleep record.
         // The sleep time it gives is an estimate: it is stored without stages, which is how the app labels it.
         all.filter { it.metric != M_SLEEP && it.metric != M_NAP }.map { it.date }.distinct().filter { it !in nights }.forEach { d ->
-            val s = breath.filter { it.first >= d.atStartOfDay().minusHours(5) && it.first < d.atTime(12, 0) }.toMutableList()
+            // A nap the band recorded is counted by itself, never inside the night too.
+            val free = breath.filter { b -> naps.none { b.first >= it.start && b.first < it.end } }
+            val s = free.filter { it.first >= d.atStartOfDay().minusHours(5) && it.first < d.atTime(12, 0) }.toMutableList()
             // Someone who sleeps by day: follow the same sleep past noon.
-            if (s.isNotEmpty()) for (b in breath) if (b.first > s.last().first && b.first < d.atTime(20, 0)) { if (java.time.Duration.between(s.last().first, b.first).toMinutes() <= 30) s += b else break }
+            if (s.isNotEmpty()) for (b in free) if (b.first > s.last().first && b.first < d.atTime(20, 0)) { if (java.time.Duration.between(s.last().first, b.first).toMinutes() <= 30) s += b else break }
             if (s.size >= 24) {
                 nights[d] = s.first().first to s.last().first
                 val slot = s.zipWithNext { a, b -> java.time.Duration.between(a.first, b.first).seconds }.min()

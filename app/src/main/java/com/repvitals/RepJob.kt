@@ -15,37 +15,43 @@ import kotlinx.coroutines.*
 class RepJob : JobService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+    /** Each job by itself: Android stopping one must not end the other. */
+    private val running = java.util.concurrent.ConcurrentHashMap<Int, Job>()
+
     override fun onStartJob(params: JobParameters): Boolean {
-        scope.launch {
+        val alarm = params.jobId != ID
+        RepLog.add(this, RepLog.What.JOB, "alarm" to alarm)
+        running[params.jobId] = scope.launch {
             runCatching { PhoneSteps(this@RepJob).sample() }
             // Any failure (out of range, busy, permission removed) just waits for the next hour.
             runCatching {
                 val saved = Store(this@RepJob).load()
                 if (saved.profile != null && saved.bandAddress != null)
-                    withTimeoutOrNull(5 * 60_000L) { RepBand(this@RepJob).sync(saved.bandAddress, RepRaw(this@RepJob), search = false, all = false) {} }
+                    withTimeoutOrNull(if (alarm) 50_000L else 4 * 60_000L) { RepBand(this@RepJob).sync(saved.bandAddress, RepRaw(this@RepJob), search = false, all = false) {} }
             }
             runCatching { PhoneSteps(this@RepJob).sample() }
-            if (isActive) runCatching { note(params.extras.getInt("evening") == 1) }
+            if (isActive) runCatching { note() }
             if (isActive) runCatching { Widgets.refresh(this@RepJob) }
+            RepLog.add(this@RepJob, RepLog.What.JOB_END, "alarm" to alarm)
             if (isActive) jobFinished(params, false)
         }
         return true
     }
     /** The morning note goes out once last night is over and read, whichever read finds it. Nothing is saved here: only the open app writes readings. */
-    private fun note(evening: Boolean) {
+    private fun note() {
         val saved = Store(this).load(); val p = saved.profile ?: return
         Coach.schedule(this) // also after a restart, which clears alarms
         val now = java.time.LocalDateTime.now(); val today = now.toLocalDate()
-        val slot = if (evening || now.hour == 20) Coach.Slot.EVENING else if (now.hour in 4..11) Coach.Slot.MORNING else return
-        val raw = RepRaw(this); val from = today.minusDays(30); val all = raw.load(from)
-        val read = Calibrate.days(this, all, saved).first
+        val slot = if (now.hour in 20..21) Coach.Slot.EVENING else if (now.hour in 4..13) Coach.Slot.MORNING else return
+        val raw = RepRaw(this); val from = today.minusDays(30); val all = raw.load(from.minusDays(1))
+        val read = Calibrate.days(this, all, saved, from).first
         // Without the band's own sleep record, a breath in the last hour may mean you're still asleep.
         if (slot == Coach.Slot.MORNING && Metric.AWAKE !in read[today].orEmpty() && all.any { s -> s.metric == RepProtocol.M_BREATH && RepProtocol.slots(s).any { it.first > now.minusMinutes(60) } }) return
         Coach.notify(this, saved.with(read, PhoneSteps(this).unworn(emptyList(), all, from, raw.stepsRead()), false).merged(), p, slot,
             battery = raw.batteryLog().lastOrNull()?.takeIf { it.second.charge != 1 && it.first > System.currentTimeMillis() - 6 * 3_600_000 }?.second?.percent)
     }
 
-    override fun onStopJob(params: JobParameters): Boolean { scope.cancel(); return false }
+    override fun onStopJob(params: JobParameters): Boolean { RepLog.add(this, RepLog.What.JOB_END, "stopped" to (if (android.os.Build.VERSION.SDK_INT >= 31) params.stopReason else -1)); running.remove(params.jobId)?.cancel(); return false }
     override fun onDestroy() { scope.cancel(); super.onDestroy() }
 
     companion object {

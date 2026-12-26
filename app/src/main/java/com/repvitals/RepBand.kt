@@ -18,33 +18,60 @@ import java.util.UUID
 /** A problem worth showing to the user as-is. */
 open class RepException(message: String) : Exception(message)
 /** Another read is running, or NoiseFit is: worth trying again shortly. */
-class RepBusy(message: String) : RepException(message)
+class RepBusy(message: String, val wait: Long = 3_000) : RepException(message)
 
 /** Latest raw reply per day and metric, so data survives NoiseFit clearing the band and can be re-decoded. */
 class RepRaw(context: Context) {
     private val dir = File(context.filesDir, "rep_raw")
     /** Saved after that day ended, so there is nothing more to read. */
     fun complete(d: LocalDate, metric: Int) = File(dir, "${d}_$metric.bin").let { it.exists() && java.time.Instant.ofEpochMilli(it.lastModified()).atZone(java.time.ZoneId.systemDefault()).toLocalDate() > d }
-    fun save(d: LocalDate, metric: Int, m: ByteArray) {
+    enum class Saved { NEW, SAME, MERGED, KEPT_OLD, UNREADABLE }
+    /** Adds a reply without ever losing what an earlier one held. */
+    fun save(d: LocalDate, metric: Int, m: ByteArray): Saved {
         dir.mkdirs()
         // Sleep is stored as moments in time: the zone it was read in keeps past nights right after a flight.
-        if (metric == RepProtocol.M_SLEEP || metric == RepProtocol.M_NAP) File(dir, "$d.zone").let { if (!it.exists()) it.writeText(java.time.ZoneId.systemDefault().id) }
-        val old = File(dir, "${d}_$metric.bin").takeIf { it.exists() }?.let { RepProtocol.decodeSeries(it.readBytes()) }
-        val new = RepProtocol.decodeSeries(m) ?: return
-        if (old != null && RepProtocol.richness(new) < RepProtocol.richness(old)) return
-        // If the band swapped the night for a nap (or the other way round), keep both.
-        if (metric == RepProtocol.M_SLEEP && old != null) { val z = java.time.ZoneId.systemDefault(); val a = RepProtocol.decodeSleep(old, z); val b = RepProtocol.decodeSleep(new, z)
-            if (a != null && b != null && (a.end <= b.start || b.end <= a.start)) File(dir, "${d}_$metric.bin").copyTo(File(dir, "${d}_${metric}_${a.start.toString().filter(Char::isDigit)}.bin"), overwrite = true) }
-        // NoiseFit's sync empties the nap list, so an earlier nap may be missing from the new one.
-        if (metric == RepProtocol.M_NAP && old != null) { val z = java.time.ZoneId.systemDefault(); val now = RepProtocol.decodeNaps(new, z)
-            RepProtocol.decodeNaps(old, z).firstOrNull { o -> now.none { it.meets(o) } }?.let { o -> File(dir, "${d}_$metric.bin").copyTo(File(dir, "${d}_${metric}_${o.start.toString().filter(Char::isDigit)}.bin"), overwrite = true) } }
-        val tmp = File(dir, "tmp"); tmp.writeBytes(m)
-        java.nio.file.Files.move(tmp.toPath(), File(dir, "${d}_$metric.bin").toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        if (metric == RepProtocol.M_SLEEP || metric == RepProtocol.M_NAP || metric == RepProtocol.M_SPORT) File(dir, "$d.zone").let { if (!it.exists()) it.writeText(java.time.ZoneId.systemDefault().id) }
+        val file = File(dir, "${d}_$metric.bin"); val z = java.time.ZoneId.systemDefault()
+        val new = runCatching { RepProtocol.decodeSeries(m) }.getOrNull() ?: return Saved.UNREADABLE
+        val before = file.takeIf { it.exists() }?.readBytes(); val old = before?.let { runCatching { RepProtocol.decodeSeries(it) }.getOrNull() }
+        fun aside(start: java.time.LocalDateTime) = file.copyTo(File(dir, "${d}_${metric}_${start.toString().filter(Char::isDigit)}.bin"), overwrite = true)
+        var write = m; var how = Saved.NEW
+        try {
+            if (old != null) when (metric) {
+                // Naps and walks come as lists that NoiseFit's sync empties: a shorter list can still hold a new entry.
+                RepProtocol.M_NAP, RepProtocol.M_SPORT -> {
+                    val was = RepProtocol.spans(old); val now = RepProtocol.spans(new)
+                    fun missing(x: Pair<java.time.LocalDateTime, java.time.LocalDateTime>, l: List<Pair<java.time.LocalDateTime, java.time.LocalDateTime>>) = l.none { it.first <= x.first && it.second >= x.second }
+                    if (now.none { missing(it, was) }) return if (now.size == was.size) Saved.SAME else Saved.KEPT_OLD
+                    was.firstOrNull { missing(it, now) }?.let { aside(it.first); how = Saved.MERGED }
+                }
+                in RepProtocol.SLOTTED -> {
+                    val both = RepProtocol.mergeSlots(before, m)
+                    if (both == null) { if (RepProtocol.richness(new) < RepProtocol.richness(old)) return Saved.KEPT_OLD }
+                    else {
+                        if (both.contentEquals(before)) return if (m.contentEquals(before)) Saved.SAME else Saved.KEPT_OLD
+                        // The first time a merge changes a day, keep the original. Not ".bin": that would be read as a second copy of the day.
+                        if (!both.contentEquals(m)) { how = Saved.MERGED; File(dir, "${d}_$metric.pre").let { if (!it.exists()) file.copyTo(it) } }
+                        write = both
+                    }
+                }
+                else -> {
+                    if (RepProtocol.richness(new) < RepProtocol.richness(old)) return Saved.KEPT_OLD
+                    // If the band swapped the night for a nap (or the other way round), keep both.
+                    if (metric == RepProtocol.M_SLEEP) { val a = RepProtocol.decodeSleep(old, z); val b = RepProtocol.decodeSleep(new, z)
+                        if (a != null && b != null && (a.end <= b.start || b.end <= a.start)) { aside(a.start); how = Saved.MERGED } }
+                }
+            }
+        } catch (e: Exception) { return Saved.KEPT_OLD } // can't compare the two: the copy we have stays
+        val tmp = File(dir, "tmp"); tmp.writeBytes(write)
+        java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        return how
     }
     fun load(from: LocalDate): List<RepProtocol.Series> = dir.listFiles().orEmpty()
         .filter { f -> f.name.endsWith(".bin") && runCatching { LocalDate.parse(f.name.take(10)) >= from }.getOrDefault(false) }
-        .flatMap { RepProtocol.decodeAll(it.readBytes()) }
-        .onEach { s -> if (s.metric == RepProtocol.M_SLEEP || s.metric == RepProtocol.M_NAP) s.zone = runCatching { java.time.ZoneId.of(File(dir, "${s.date}.zone").readText()) }.getOrNull() }
+        // One damaged file must not hide the rest.
+        .flatMap { f -> runCatching { RepProtocol.decodeAll(f.readBytes()) }.getOrDefault(emptyList()) }
+        .onEach { s -> if (s.metric == RepProtocol.M_SLEEP || s.metric == RepProtocol.M_NAP || s.metric == RepProtocol.M_SPORT) s.zone = runCatching { java.time.ZoneId.of(File(dir, "${s.date}.zone").readText()) }.getOrNull() }
     /** When the band last answered, so the app can say how old its readings are. */
     fun lastRead(): Long? = File(dir, "read_at").takeIf { it.exists() }?.readText()?.toLongOrNull() ?: dir.listFiles()?.filter { it.name.endsWith(".bin") }?.maxOfOrNull { it.lastModified() }
     /** Phone steps after this moment can't be in the band's total. */
@@ -128,13 +155,16 @@ class RepBand(private val context: Context) {
         val messages = Channel<ByteArray>(Channel.UNLIMITED)
         val writing = Mutex()
         var mtu = 23
+        val gone = CompletableDeferred<Unit>()
         lateinit var gatt: BluetoothGatt
         lateinit var command: BluetoothGattCharacteristic
 
         private fun done(op: String, status: Int) { ops.trySend(op to status) }
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, new: Int) {
+            RepLog.add(context, RepLog.What.LINK, "status" to status, "state" to new)
             if (new == BluetoothProfile.STATE_CONNECTED) done("connect", status)
             else if (new == BluetoothProfile.STATE_DISCONNECTED) {
+                gone.complete(Unit)
                 val e = RepException("The band disconnected (code $status). Force-stop NoiseFit and try again.")
                 ops.close(e); inbox.close(e); acks.close(e); messages.close(e)
             }
@@ -186,6 +216,8 @@ class RepBand(private val context: Context) {
         suspend fun pump() {
             val asm = mutableMapOf<UUID, RepProtocol.Assembler>()
             for ((u, f) in inbox) {
+                // Workout files belong to NoiseFit: we never ask for them, so we must not answer for it either.
+                if (u == FILES) continue
                 val o = asm.getOrPut(u) { RepProtocol.Assembler() }.feed(f)
                 o.ack?.let { acks.trySend(it) }
                 o.reply?.let { r -> gatt.getService(SERVICE)?.getCharacteristic(u)?.let { write(it, r) } }
@@ -221,7 +253,7 @@ class RepBand(private val context: Context) {
         }
     }
 
-    private suspend fun <T> session(address: String?, step: (String) -> Unit, search: Boolean = true, block: suspend Link.(String) -> T): T {
+    private suspend fun <T> session(address: String?, step: (String) -> Unit, search: Boolean = true, listen: Boolean = !search, block: suspend Link.(String) -> T): T {
         // The last session may still be saying goodbye.
         if (withTimeoutOrNull(6_000) { lock.lock(); true } != true) throw RepBusy("The band is being read right now. Try again in a minute.")
         try {
@@ -231,25 +263,33 @@ class RepBand(private val context: Context) {
             val link = Link()
             try {
                 link.open(d)
-                // In the background NoiseFit goes first: both would answer the same transfers and could stall each other.
-                if (!search && withTimeoutOrNull(2_000) { link.inbox.receive() } != null) throw RepBusy("NoiseFit is using the band")
+                // On automatic reads NoiseFit goes first: both would answer the same transfers and could stall each other.
+                if (listen && withTimeoutOrNull(2_000) { link.inbox.receive() } != null) throw RepBusy("NoiseFit is using the band", 60_000)
                 // Separate scope: after a cancel, the closing "stop live" command still needs its acknowledgements.
                 val pump = CoroutineScope(Dispatchers.Default).launch {
                     try { link.pump() } catch (e: CancellationException) { throw e }
                     catch (e: Exception) { link.acks.close(e); link.messages.close(e) }
                 }
                 try { return link.block(d.address) } finally { pump.cancel() }
-            } finally { runCatching { link.gatt.disconnect(); link.gatt.close() } }
+            } finally {
+                // Closing before the goodbye arrives can leave Android holding the link.
+                withContext(NonCancellable) { runCatching { link.gatt.disconnect(); withTimeoutOrNull(1_500) { link.gone.await() }; link.gatt.close() } }
+            }
         } finally { lock.unlock() }
     }
 
     /** Reads the stored days without marking anything as received, so NoiseFit can still sync them. [all] reads again what is already complete, and today's live step total. */
-    suspend fun sync(address: String?, raw: RepRaw, search: Boolean = true, all: Boolean = true, progress: (Float) -> Unit = {}, step: (String) -> Unit): RepReport = session(address, step, search) { found ->
+    suspend fun sync(address: String?, raw: RepRaw, search: Boolean = true, all: Boolean = true, progress: (Float) -> Unit = {}, known: (String) -> Unit = {}, step: (String) -> Unit): RepReport { val c = Counts(); val began = System.currentTimeMillis(); var why = RepLog.Why.STOPPED
+    RepLog.add(context, RepLog.What.READ, "tapped" to all, "background" to !search)
+    try { return session(address, step, search, listen = !all) { found ->
         val info = ask(RepProtocol.info(), RepProtocol.INFO)?.let { RepProtocol.decodeInfo(it) }
             ?: throw RepException("Connected, but the band didn't identify itself. Force-stop NoiseFit and try again.")
+        known(found)
         // Nice to have: a band that doesn't answer this must still be read.
         try { ask(RepProtocol.battery(), RepProtocol.BATTERY)?.let { RepProtocol.decodeBattery(it) }?.let(raw::saveBattery) } catch (e: RepException) { }
-        val listed = ask(RepProtocol.index(), RepProtocol.INDEX)?.let { RepProtocol.decodeIndex(it) }.orEmpty()
+        val index = ask(RepProtocol.index(), RepProtocol.INDEX) ?: ask(RepProtocol.index(), RepProtocol.INDEX)
+        if (index == null) RepLog.add(context, RepLog.What.NO_LIST)
+        val listed = index?.let { RepProtocol.decodeIndex(it) }.orEmpty()
         val today = LocalDate.now()
         val clockUnset = listed.isNotEmpty() && listed.all { it.first.year < 2020 }
         // An afternoon nap can be filed under tomorrow, as NoiseFit does, so tomorrow's sleep is asked for too.
@@ -262,23 +302,35 @@ class RepBand(private val context: Context) {
                 (metric in RepProtocol.UNLISTED || listed.isEmpty() || (day to metric) in listed) && (all || !raw.complete(day, metric)) }.map { day to it } }
         val parts = plan.size + if (clockUnset || !all) 0 else 2 // today's steps take about as long as two records
         step("Reading your band…"); progress(0f)
+        var failed = 0; c.asked = plan.size
         for ((i, p) in plan.withIndex()) {
             val (day, metric) = p; progress(i / parts.toFloat())
-            run {
+            // One record that won't come doesn't cost the others; three in a row mean the band is gone.
+            try {
                 val m = ask(RepProtocol.series(day, metric), RepProtocol.SERIES) { r ->
                     RepProtocol.decodeSeries(r).let { it == null || (it.metric == metric && it.date == day) }
-                } ?: return@run
-                if (RepProtocol.decodeSeries(m) == null) return@run // status-only reply: nothing stored
-                raw.save(day, metric, m)
+                }
+                failed = 0
+                if (m == null) { c.silent++; RepLog.add(context, RepLog.What.SILENT, "record" to metric); continue }
+                if (RepProtocol.decodeSeries(m) == null) { c.empty++; continue } // status-only reply: nothing stored
+                when (raw.save(day, metric, m)) { RepRaw.Saved.MERGED -> c.merged++; RepRaw.Saved.KEPT_OLD -> c.kept++; RepRaw.Saved.UNREADABLE -> c.unreadable++; else -> Unit }
+                c.got++
                 received.getOrPut(day) { mutableListOf() } += metric
+            } catch (e: RepException) {
+                RepLog.add(context, RepLog.What.FAILED, "record" to metric)
+                if (++failed >= 3) throw RepException("Saved ${c.got} of ${plan.size} records, then the band stopped answering. Keep it close and try again.")
             }
         }
         if (parts > 0) progress(plan.size / parts.toFloat())
         val steps = if (clockUnset || !all) null else stepsNow()
         progress(1f)
-        raw.markRead(); if (steps != null || received[today].orEmpty().any { it == RepProtocol.M_ACTIVITY || it == RepProtocol.M_HR }) raw.markSteps()
-        RepReport(info, listed.groupBy({ it.first }, { it.second }), received, clockUnset, found, steps)
+        // Without a single answer the readings are as old as before.
+        if (plan.isEmpty() || c.got + c.empty > 0) raw.markRead(); if (steps != null || received[today].orEmpty().any { it == RepProtocol.M_ACTIVITY || it == RepProtocol.M_HR }) raw.markSteps()
+        RepReport(info, listed.groupBy({ it.first }, { it.second }), received, clockUnset, found, steps).also { why = RepLog.Why.DONE }
+    } } catch (e: RepBusy) { why = RepLog.Why.BUSY; throw e } catch (e: RepException) { why = RepLog.Why.FAILED; throw e }
+    finally { RepLog.add(context, RepLog.What.READ_END, "why" to why, "asked" to c.asked, "got" to c.got, "empty" to c.empty, "silent" to c.silent, "merged" to c.merged, "kept" to c.kept, "unreadable" to c.unreadable, "seconds" to (System.currentTimeMillis() - began) / 1000) }
     }
+    private class Counts { var asked = 0; var got = 0; var empty = 0; var silent = 0; var merged = 0; var kept = 0; var unreadable = 0 }
 
     /** The live report carries today's step total, even when the stored record isn't ready. Optional: never fails a read. */
     private suspend fun Link.stepsNow(): Int? = try {
@@ -292,7 +344,7 @@ class RepBand(private val context: Context) {
     finally { withContext(NonCancellable) { withTimeoutOrNull(3_000) { runCatching { send(RepProtocol.live(false)) } } } }
 
     /** Streams heart rate and today's step total (about every 10 s) until cancelled. Heart rate is null when the band has no pulse. */
-    suspend fun live(address: String?, step: (String) -> Unit, battery: (RepProtocol.Battery) -> Unit = {}, report: (Int?, Int?) -> Unit): Unit = session(address, step) {
+    suspend fun live(address: String?, step: (String) -> Unit, battery: (RepProtocol.Battery) -> Unit = {}, auto: Boolean = false, report: (Int?, Int?) -> Unit): Unit = session(address, step, listen = auto) {
         var seen = System.currentTimeMillis()
         try {
             while (true) {

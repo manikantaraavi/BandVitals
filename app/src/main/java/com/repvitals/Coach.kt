@@ -50,7 +50,7 @@ object Coach {
             out += Findings.morning(days, p.sleepNeedH, date)
             target?.takeIf { it.minutes > 3 && drifting == null }?.let { out += "Aim for an effort of ${it.low} to ${it.high} today, about ${it.minutes} minutes near ${it.bpm} bpm." }
         } else {
-            day[Metric.STEPS]?.let { s -> out += "You have walked ${steps(s)} steps today" + if (s < 7000) ", ${steps(7000 - s)} short of 7,000." else ", past 7,000." }
+            day[Metric.STEPS]?.let { s -> out += "You have walked ${steps(s)} steps today" + if (s < Goals.steps) ", ${steps(Goals.steps - s)} short of ${steps(Goals.steps.toDouble())}." else ", past ${steps(Goals.steps.toDouble())}." }
             Scoring.effort(day)?.let { e -> out += "Effort is ${e.value} so far" + (target?.let { if (e.value < it.low) ", under today's target of ${it.low} to ${it.high}." else if (e.value > it.high) ", above today's target of ${it.low} to ${it.high}." else ", inside today's target." } ?: ".") }
             if (out.isEmpty() && bed == null) return emptyList()
             bed?.let { out += "Try to be asleep by ${clock(it)}." }
@@ -98,11 +98,12 @@ object Coach {
     fun notify(c: Context, days: Days, p: Profile, slot: Slot, date: LocalDate = LocalDate.now(), battery: Int? = null) {
         if (!allowed(c) || prefs(c).getString("sent_$slot", null) == date.toString()) return
         val low = battery?.takeIf { slot == Slot.EVENING && it <= 25 }?.let { "Your band's battery is at $it%. Charge it before bed." }
-        val facts = (listOfNotNull(low) + facts(days, p, date, slot)).ifEmpty { return }
+        Goals.load(c)
+        val facts = (listOfNotNull(low) + facts(days, p, date, slot).take(3)).ifEmpty { return } // the battery line must not push out the bedtime
         val nm = c.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("insights", "Daily insights", NotificationManager.IMPORTANCE_DEFAULT))
         val open = PendingIntent.getActivity(c, 0, Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
-        val text = facts.take(3).joinToString(" ")
+        val text = facts.joinToString(" ")
         nm.notify(slot.ordinal + 1, Notification.Builder(c, "insights").setSmallIcon(R.drawable.ic_note).setContentTitle(slot.title).setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text)).setContentIntent(open).setAutoCancel(true)
             .setVisibility(Notification.VISIBILITY_PRIVATE).build())

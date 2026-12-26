@@ -80,16 +80,30 @@ data class Saved(
 class Store(context: Context) {
     private val file = File(context.filesDir, "vitals.json")
 
-    fun load(): Saved {
-        if (!file.exists()) return Saved()
-        val o = JSONObject(file.readText())
-        return Saved(
-            profile(o),
-            days(o, "synced"), days(o, "manual"), days(o, "live"), days(o, "band"),
-            if (o.has("bandAddress")) o.getString("bandAddress") else null,
-            days(o, "history"), days(o, "phone"), days(o, "phoneAll"),
-        )
+    private val spare = File(context.filesDir, "vitals.bak")
+    /** [failed]: nothing could be read. [skipped]: parts that couldn't. */
+    class Opened(val saved: Saved, val skipped: Int, val failed: Boolean)
+
+    fun load(): Saved = open().saved
+    fun open(): Opened = if (file.exists()) read(file) else Opened(Saved(), 0, false)
+    private fun read(f: File): Opened {
+        val o = runCatching { JSONObject(f.readText()) }.getOrNull() ?: return Opened(Saved(), 0, true)
+        var skipped = 0
+        fun layer(k: String): Days = days(o, k) { skipped++ }
+        val p = runCatching { profile(o) }.getOrElse { skipped++; null }
+        val s = Saved(profile = p, synced = layer("synced"), manual = layer("manual"), live = layer("live"), band = layer("band"),
+            bandAddress = if (o.has("bandAddress")) o.optString("bandAddress") else null, history = layer("history"), phone = layer("phone"), phoneAll = layer("phoneAll"))
+        return Opened(s, skipped, false)
     }
+    /** Keeps a damaged file for later instead of writing over it, and returns yesterday's copy if the file was lost completely. */
+    fun setAside(lost: Boolean): Saved? {
+        val dir = file.parentFile!!; val to = File(dir, "vitals.bad-${System.currentTimeMillis()}")
+        if (lost) Files.move(file.toPath(), to.toPath(), REPLACE_EXISTING) else file.copyTo(to, overwrite = true)
+        dir.listFiles { f -> f.name.startsWith("vitals.bad-") }.orEmpty().sortedByDescending { it.name }.drop(3).forEach { it.delete() }
+        return if (lost && spare.exists()) read(spare).takeIf { !it.failed }?.saved else null
+    }
+    /** For "Delete all data": no copy may stay behind. */
+    fun deleteCopies() { spare.delete(); file.parentFile!!.listFiles { f -> f.name.startsWith("vitals.bad-") }.orEmpty().forEach { it.delete() } }
 
     private fun profile(o: JSONObject) = o.optJSONObject("profile")?.let {
         Profile(LocalDate.parse(it.getString("birth")), it.getBoolean("male"), it.getDouble("height"), it.getDouble("weight"), it.getDouble("need"))
@@ -115,6 +129,9 @@ class Store(context: Context) {
         // Write a full copy, then swap it in, so a crash mid-save can't corrupt the existing data.
         val tmp = File(file.path + ".tmp")
         FileOutputStream(tmp).use { it.write(o.toString().toByteArray()); it.fd.sync() }
+        // Once a day the last good file is kept as a spare.
+        if (file.exists() && (!spare.exists() || java.time.Instant.ofEpochMilli(spare.lastModified()).atZone(java.time.ZoneId.systemDefault()).toLocalDate() < LocalDate.now()))
+            runCatching { file.copyTo(spare, overwrite = true); spare.setLastModified(System.currentTimeMillis()) }
         Files.move(tmp.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
     }
 
@@ -122,11 +139,11 @@ class Store(context: Context) {
         d.forEach { (date, m) -> root.put(date.toString(), JSONObject().also { j -> m.forEach { (k, v) -> j.put(k.name, v) } }) }
     }
 
-    private fun days(o: JSONObject, key: String): Days {
+    private fun days(o: JSONObject, key: String, bad: (() -> Unit)? = null): Days {
         val root = o.optJSONObject(key) ?: return emptyMap()
-        return root.keys().asSequence().associate { d ->
-            val j = root.getJSONObject(d)
-            LocalDate.parse(d) to Metric.entries.filter { j.has(it.name) }.associateWith { j.getDouble(it.name) }
-        }
+        return root.keys().asSequence().mapNotNull { d ->
+            try { val j = root.getJSONObject(d); LocalDate.parse(d) to Metric.entries.filter { j.has(it.name) }.associateWith { j.getDouble(it.name) } }
+            catch (e: Exception) { if (bad == null) throw e; bad(); null }
+        }.toMap()
     }
 }

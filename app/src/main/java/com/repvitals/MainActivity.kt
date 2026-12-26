@@ -11,6 +11,7 @@ class MainActivity : ComponentActivity() {
     private val vm by viewModels<MainViewModel>()
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        RepLog.watch(this)
         enableEdgeToEdge()
         if (savedInstanceState == null) open(intent)
         setContent { App(vm) }

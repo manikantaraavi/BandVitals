@@ -120,8 +120,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val healthAvailable = runCatching { health.available() }.getOrDefault(false)
 
     init {
-        try { apply(store.load()) }
-        catch (e: Exception) { message = "Couldn't read saved data: ${e.message}" }
+        Goals.load(app)
+        try {
+            val o = store.open()
+            if (o.failed || o.skipped > 0) RepLog.add(app, RepLog.What.FILE_SET_ASIDE, "lost" to o.failed, "parts" to o.skipped)
+            if (o.failed) { val spare = store.setAside(lost = true); apply(spare ?: Saved()); message = if (spare != null) "Your saved data was damaged, so the last good copy is used." else "Your saved data couldn't be read. The damaged file was kept." }
+            else { if (o.skipped > 0) store.setAside(lost = false); apply(o.saved) }
+        } catch (e: Exception) { RepLog.fault(app, RepLog.What.SAVE_FAILED, e); message = "Couldn't read saved data" }
         ble.onBeat = ::onBeat
         // Picks up what the background reads collected while the app was closed.
         if (saved.profile != null && (saved.bandAddress != null || phoneSteps.allowed())) { RepJob.schedule(app); viewModelScope.launch { decodeBand() } }
@@ -133,10 +138,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Turns the saved band replies into daily readings. */
     private suspend fun decodeBand() {
+        try { decodeNow() } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { RepLog.fault(getApplication(), RepLog.What.DECODE_FAILED, e); message = "Couldn't work out the band's readings" }
+    }
+    val water = Water(app)
+    private suspend fun decodeNow() {
         val profile = saved.profile ?: return
         val decoded = withContext(Dispatchers.Default) {
             val from = LocalDate.now().minusDays(30)
-            val all = repRaw.load(from)
+            val all = repRaw.load(from.minusDays(1))
             runCatching { phoneSteps.sample() }
             power = Power.of(all, repRaw); repRaw.batteryLog().lastOrNull()?.let { battery = it.second; batteryAt = it.first }
             fun line(m: Int) = all.filter { it.metric == m }.associate { s -> s.date to RepProtocol.slots(s).filter { it.second in 1..100 } }.filterValues { it.size >= 2 }
@@ -146,7 +156,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val bins = RepProtocol.slots(s).filter { it.second in 25..240 }.groupBy({ (it.first.hour * 60 + it.first.minute) / 5 }, { it.second })
                 s.date to List(288) { bins[it]?.average() }
             }
-            val (read, words) = Calibrate.days(getApplication(), all, saved)
+            val (read, words) = Calibrate.days(getApplication(), all, saved, from)
             val sleeps = all.filter { (it.metric == RepProtocol.M_SLEEP || it.metric == RepProtocol.M_NAP) && it.date >= LocalDate.now().minusDays(1) }.map { "${if (it.metric == RepProtocol.M_NAP) "Nap" else "Sleep"} record, ${it.date}: ${RepProtocol.outline(it)}" } +
                 naps.filter { it.start.toLocalDate() >= LocalDate.now().minusDays(1) }.map { "Nap found, ${it.start} to ${it.end}: ${hm(it.hours)}, ${if (it.exact) "from the band's record" else "from breathing only"}" } +
                 "Breathing today: " + RepProtocol.slots(all.lastOrNull { it.metric == RepProtocol.M_BREATH && it.date == LocalDate.now() } ?: RepProtocol.Series(LocalDate.now(), RepProtocol.M_BREATH, emptyList())).filter { it.second in 5..40 }.map { it.first.hour }.groupingBy { it }.eachCount().entries.joinToString { "${it.key}h ×${it.value}" }.ifEmpty { "none" }
@@ -178,7 +188,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (quiet) delay(1_500)
                 repStep = "Starting…"
                 liveJob?.cancelAndJoin() // one conversation with the band at a time
-                val r = rep.sync(saved.bandAddress, repRaw, all = !quiet, progress = { repProgress = it }) { repStep = it }; done = true
+                val r = rep.sync(saved.bandAddress, repRaw, all = !quiet, progress = { repProgress = it }, known = { a -> if (saved.profile != null && saved.bandAddress != a) update(saved.copy(bandAddress = a)) }) { repStep = it }; done = true
                 repReport = r
                 val today = LocalDate.now()
                 if (saved.profile == null) return@launch // deleted meanwhile
@@ -231,13 +241,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (auto) delay(1_500)
                 while (true) {
                     stepsDecoded = 0L
-                    var worked = false; var busy = false
-                    try { rep.live(saved.bandAddress, { liveStep = it }, { b -> repRaw.saveBattery(b); battery = b; batteryAt = System.currentTimeMillis() }) { hr, steps -> worked = true; liveStep = null; onReport(hr, steps) } }
+                    var worked = false; var busy = 0L
+                    try { rep.live(saved.bandAddress, { liveStep = it }, { b -> repRaw.saveBattery(b); battery = b; batteryAt = System.currentTimeMillis() }, auto = auto) { hr, steps -> worked = true; liveStep = null; onReport(hr, steps) } }
                     catch (e: CancellationException) { throw e }
-                    catch (e: RepBusy) { busy = true }
+                    catch (e: RepBusy) { busy = e.wait }
                     catch (e: Exception) { if (!auto && !worked) { message = e.message ?: "Lost the band"; return@launch } }
-                    repBpm = null; liveStep = if (busy) "Your band is being read. Live follows in a moment." else "Out of reach. Trying again soon."
-                    delay(if (busy) 3_000 else 30_000)
+                    repBpm = null; liveStep = if (busy > 3_000) "NoiseFit is using the band. Live follows when it is done." else if (busy > 0) "Your band is being read. Live follows in a moment." else "Out of reach. Trying again soon."
+                    delay(if (busy > 0) busy else 30_000)
                 }
             } finally { liveStep = null; repBpm = null }
         }
@@ -271,7 +281,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun apply(s: Saved) { saved = s; days = s.merged() }
     private fun update(s: Saved) {
         apply(s)
-        try { store.save(s) } catch (e: Exception) { message = "Couldn't save: ${e.message}" }
+        try { store.save(s) } catch (e: Exception) { RepLog.fault(getApplication(), RepLog.What.SAVE_FAILED, e); message = "Couldn't save: ${e.message}" }
     }
 
     fun sync() {
@@ -287,7 +297,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     sources = r.sources
                     timedSteps = r.phoneSteps; timedReady = true
                     // Loads worked out by older rules must not outlive the rule.
-                    update(saved.copy(synced = saved.synced.mapValues { (d, m) -> if (d >= LocalDate.now().minusDays(35)) m - Metric.TRIMP else m } + r.days))
+                    update(saved.copy(synced = saved.synced.mapValues { (d, m) -> if (d >= LocalDate.now().minusDays(35)) m - Metric.TRIMP - Metric.SPO2 else m } + r.days))
                     decodeBand()
                 }
             } catch (e: CancellationException) { throw e } catch (e: Exception) { message = "Sync failed: ${e.message}" }
@@ -347,6 +357,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         discardLive()
     }
 
-    fun deleteAll() { extras = Extras(); battery = null; batteryAt = null; power = Power(emptyList()); naps = emptyList(); Calibrate.clear(getApplication()); bandJob?.cancel(); syncJob?.cancel(); lastRead = null; Coach.clear(getApplication()); note = null; noteFacts = emptyList(); RepJob.cancel(getApplication()); ble.close(); stopRepLive(); repRaw.clear(); phoneSteps.clear(); timedSteps = emptyList(); pulse = emptyMap(); trace = emptyList(); repReport = null; repUnconfirmed = emptyList(); discardLive(); sources = emptyList(); update(Saved()) }
+    fun deleteAll() { extras = Extras(); battery = null; batteryAt = null; power = Power(emptyList()); naps = emptyList(); Calibrate.clear(getApplication()); bandJob?.cancel(); syncJob?.cancel(); lastRead = null; Coach.clear(getApplication()); note = null; noteFacts = emptyList(); RepJob.cancel(getApplication()); ble.close(); stopRepLive(); repRaw.clear(); phoneSteps.clear(); timedSteps = emptyList(); pulse = emptyMap(); trace = emptyList(); repReport = null; repUnconfirmed = emptyList(); discardLive(); sources = emptyList(); water.clear(); Goals.clear(getApplication()); RepLog.clear(getApplication()); update(Saved()); store.deleteCopies() }
+    /** Writes the app log to a file you choose. */
+    fun saveLog(uri: android.net.Uri) = viewModelScope.launch {
+        message = try { withContext(Dispatchers.IO) { getApplication<Application>().contentResolver.openOutputStream(uri)!!.use { it.write(RepLog.lines(getApplication()).joinToString("\n").toByteArray()) } }; "Log saved" }
+            catch (e: CancellationException) { throw e } catch (e: Exception) { "Couldn't save the log" }
+    }
     override fun onCleared() { LiveService.stop(getApplication()); ble.stopScan(); ble.close() }
 }

@@ -60,7 +60,7 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import kotlin.math.abs
 
-private const val STEP_GOAL = 7000.0 // the reference the body-age estimate also uses
+private val STEP_GOAL get() = Goals.steps.toDouble()
 
 private class Status(val word: String, val advice: String)
 /** An average day scores about 60, so the middle must not read like a warning. */
@@ -241,6 +241,7 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
     if (corners.size >= 3) Panel("Your day's shape") { Radar(corners, Tone.RECOVERY); Note(if (corners.all { it.third != null }) "Filled: this day. Dashed: your average over the 7 days before." else "Each corner is a score out of 100.", Muted) }
 
     if (date == today) NoteCard(vm)
+    WaterCard(vm, date)
 
     Panel {
         val age = remember(days, p, date) { Scoring.bioAge(days, p, date) }
@@ -581,8 +582,12 @@ private fun ActivityScreen(vm: MainViewModel, p: Profile) {
         busy.forEach { Line("Raised from ${clock(it.from / 12.0)}", "${it.minutes} min", "Average ${it.bpm.f(0)} bpm") }
         if (busy.isNotEmpty()) Note("Found by itself and already part of your effort. Exercise, heat or stress can all raise it.", Muted) } } }
     vm.pulse[today]?.let { v -> zones(v, day, p, today).takeIf { it.sum() >= 30 }?.let { z -> Panel(if (today == now) "Time in each zone, today" else "Time in each zone") { ZoneBars(z); Note("From five-minute averages after waking, so short bursts may not show.", Muted) } } }
-    vm.extras.energy[today]?.let { e -> Panel("Body energy") { DayLine("Body energy", e, Tone.RECOVERY); Note("The band's own estimate: rest fills it, effort and stress use it. It isn't part of your scores.", Muted) } }
-    vm.extras.stress[today]?.let { e -> Panel("Stress") { DayLine("Stress", e, Tone.HEART); Line("Average", e.map { it.second }.average().f(0), "Highest ${e.maxOf { it.second }} at ${e.maxBy { it.second }.first.let { clock(it.hour + it.minute / 60.0) }}"); Note("The band's own estimate, from 0 to 100. Exercise and coffee raise it too. It isn't a medical reading.", Muted) } }
+    vm.extras.energy[today]?.let { e -> Panel("Body energy") { DayLine("Body energy", e, Tone.RECOVERY)
+        Line("Highest", "${e.maxOf { it.second }}", e.maxBy { it.second }.first.let { clock(it.hour + it.minute / 60.0) }); Line("Lowest", "${e.minOf { it.second }}", e.minBy { it.second }.first.let { clock(it.hour + it.minute / 60.0) })
+        Note("The band's own estimate: rest fills it, effort and stress use it. It isn't part of your scores.", Muted) } }
+    vm.extras.stress[today]?.let { e -> Panel("Stress") { DayLine("Stress", e, Tone.HEART); Line("Average", e.map { it.second }.average().f(0), "Highest ${e.maxOf { it.second }} at ${e.maxBy { it.second }.first.let { clock(it.hour + it.minute / 60.0) }}")
+        Findings.stressLevels(e.map { it.second }).forEach { (n, m) -> Line(n, hm(m / 60.0)) }
+        Note("The band's own estimate, from 0 to 100. Exercise and coffee raise it too. It isn't a medical reading.", Muted) } }
     vm.extras.sports.filter { it.start.toLocalDate() == today }.takeIf { it.isNotEmpty() }?.let { l -> Section("Noticed by your band") { l.forEach { x ->
         Line("${if (x.run) "Run" else if (x.walk) "Walk" else "Activity"}, ${clock(x.start.hour + x.start.minute / 60.0)}", "${x.minutes} min", listOfNotNull(x.steps.takeIf { it > 0 }?.let { "${steps(it.toDouble())} steps" }, x.kcal.takeIf { it > 0 }?.let { "$it kcal" }).joinToString(", ").ifEmpty { null }) } } }
     vm.extras.moved[today]?.let { m -> if (m.metres > 0 || m.kcal > 0 || m.hourly.any { it > 0 }) Panel("Movement, from the band") {
@@ -591,6 +596,10 @@ private fun ActivityScreen(vm: MainViewModel, p: Profile) {
     Panel("Steps, 14 days") {
         if (days.any { it.key > today.minusDays(14) && Metric.STEPS in it.value }) StepsChart(days, vm.saved::fromPhone, today, STEP_GOAL) else Note("No steps yet.")
         Note("Dashed line: ${steps(STEP_GOAL)}. Striped: added from the phone while the band was off.")
+        Goals.streak(days, vm.today, Goals.steps).let { if (it > 0) Line("Days in a row at your goal", "$it") }
+        Line("Goal days, last 30", "${(0L..29L).count { (days[today.minusDays(it)]?.get(Metric.STEPS) ?: 0.0) >= STEP_GOAL }}")
+        Text("Your daily goal", style = body(15, Muted, 500)); val c = LocalContext.current
+        Pills(listOf(5000, 7000, 8000, 10000, 12000), Goals.steps, { steps(it.toDouble()) }) { Goals.pickSteps(c, it) }
         PhoneStepsButton(vm)
     }
 }
@@ -644,6 +653,22 @@ private fun BlePicker(vm: MainViewModel, s: BleState) {
             Note("For standard Bluetooth heart-rate sensors. A chest strap can also measure HRV.")
         }
         if (s.hasHeartRate == false) Note("This device doesn't share heart rate over standard Bluetooth. For your Noise REP, use the button above.")
+    }
+}
+
+/** Only what you tap in: the band can't measure drinking. */
+@Composable
+private fun WaterCard(vm: MainViewModel, date: LocalDate) {
+    val c = LocalContext.current; val w = vm.water; val ml = w.total(date); fun litres(v: Int) = "${(v / 1000.0).f(2).trimEnd('0').trimEnd('.')} L"
+    Panel("Water") {
+        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) { Figure(litres(ml)); Text(if (ml >= Goals.water) "Goal reached" else "of ${litres(Goals.water)}", Modifier.padding(bottom = 8.dp), style = body(16, Muted, 500)) }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { listOf(150, 250, 500).forEach { n -> QuietButton("+$n ml") { w.add(date, n) } } }
+        if (ml > 0) Link("Undo the last one") { w.undo(date) }
+        val past = (1L..7L).map { w.total(date.minusDays(it)) }.filter { it > 0 }
+        if (past.size >= 2) Line("Average of the last ${past.size} logged days", litres(past.average().toInt()))
+        var goal by rememberSaveable { mutableStateOf(false) }
+        Link(if (goal) "Close" else "Change my goal") { goal = !goal }
+        if (goal) Pills(listOf(1500, 2000, 2500, 3000), Goals.water, ::litres) { Goals.pickWater(c, it) }
     }
 }
 
@@ -727,6 +752,7 @@ private fun BandScreen(vm: MainViewModel, p: Profile) {
         vm.sync()
     }
     val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let { uri -> vm.importFile(uri) } }
+    val saveLog = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { it?.let(vm::saveLog) }
     fun openHealthConnect() = runCatching { context.startActivity(Intent(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS)) }.onFailure { vm.message = "Couldn't open Health Connect" }
 
     Title("Band and data")
@@ -785,6 +811,9 @@ private fun BandScreen(vm: MainViewModel, p: Profile) {
             r.info?.let { Line("Firmware", it.firmware, it.model) }
             r.received.toSortedMap(reverseOrder()).forEach { (d, m) -> Line(d.format(DAY), "${m.size} series", m.joinToString { REP_NAMES[it] ?: "$it" }) }
         }
+        Text("App log", style = body(16, Ink, 600)); Note("What the app did and when, to find faults. It holds no readings and stays on your phone unless you save it.", Muted)
+        QuietButton("Save the log") { saveLog.launch("rep-vitals-log.txt") }
+        remember(vm.repStep, vm.repReport) { RepLog.lines(context).takeLast(6) }.forEach { Note(it, Muted) }
         if (vm.repUnconfirmed.isNotEmpty()) { Note("Not used in scores yet:"); vm.repUnconfirmed.forEach { Note(it) } }
     }
     if (deleting) Question("Delete all data?", "This removes your profile and every reading stored in this app. Data in Health Connect and NoiseFit isn't touched.", "Delete", "Cancel", { deleting = false }) { deleting = false; vm.deleteAll() }

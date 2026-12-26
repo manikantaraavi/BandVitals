@@ -8,6 +8,9 @@ import kotlin.math.abs
 object Findings {
     private val VITALS = listOf(Metric.RHR, Metric.HRV, Metric.RESP, Metric.SKIN_TEMP)
     private fun name(m: Metric) = if (m == Metric.HRV) "HRV" else m.short.lowercase()
+    /** Minutes at each stress level; one reading stands for five minutes. Levels as the band's own app draws them. */
+    fun stressLevels(v: List<Int>): List<Pair<String, Int>> = listOf("Calm, under 30" to v.count { it < 30 } * 5, "Medium, 30 to 59" to v.count { it in 30..59 } * 5, "High, 60 and over" to v.count { it >= 60 } * 5)
+
     private fun Map<Metric, Double>.recorded() = Metric.BED in this && Metric.WAKE in this && Metric.SLEEP in this && Metric.AWAKE in this
     private fun five(h: Double) = Math.round(h * 12) / 12.0
     private fun weekend(d: LocalDate) = d.dayOfWeek == DayOfWeek.SATURDAY || d.dayOfWeek == DayOfWeek.SUNDAY
