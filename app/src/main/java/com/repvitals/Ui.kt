@@ -105,6 +105,8 @@ private fun Screens(vm: MainViewModel) {
                     Title("Rep Vitals")
                     Note("Recovery, effort, sleep and biological age from your Noise REP. Everything stays on this phone.")
                     ProfileForm(null) { vm.setProfile(it) }
+                    val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::openBackup) }
+                    Link("Restore a backup instead") { open.launch(BACKUP_TYPES) }
                 } else when (page) {
                     0 -> Today(vm, profile, scroll) { tab = it }
                     1 -> SleepScreen(vm, profile)
@@ -114,6 +116,7 @@ private fun Screens(vm: MainViewModel) {
                 }
             }
         } }
+        vm.waiting?.let { w -> Question("Restore this backup?", "It was saved ${w.info.made?.let { "on ${it.format(DAY)}" } ?: "earlier"} and holds ${w.info.days} days. It takes the place of what is in the app now." + if (profile != null) " You can undo this afterwards." else "", "Restore", "Cancel", { vm.waiting = null }) { vm.restoreBackup() } }
         // The page fades away under the dock, so no half words show below it.
         if (profile != null) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(pad.calculateBottomPadding()).background(Brush.verticalGradient(0f to Paper.copy(0f), .55f to Paper.copy(.80f), 1f to Paper)))
         }
@@ -784,6 +787,7 @@ private fun BandScreen(vm: MainViewModel, p: Profile) {
         Note("Only reads: nothing on the band is changed or deleted. The app also reads it about once an hour in the background to record your sleep, though Android may delay that.")
         Note("If it isn't found, put it on its powered dock until the light flashes blue. Don't unpair it: that erases the band.", Muted)
     }
+    BackupCard(vm)
     Section("Past data", if (vm.saved.history.isEmpty()) null else "${vm.saved.history.size} days") {
         Note("Bring in earlier days from a Rep Vitals data file.")
         QuietButton("Import a file") { import.launch(arrayOf("application/json", "text/*", "application/octet-stream")) }
@@ -821,6 +825,27 @@ private fun BandScreen(vm: MainViewModel, p: Profile) {
         if (vm.repUnconfirmed.isNotEmpty()) { Note("Not used in scores yet:"); vm.repUnconfirmed.forEach { Note(it) } }
     }
     if (deleting) Question("Delete all data?", "This removes your profile and every reading stored in this app. Data in Health Connect and NoiseFit isn't touched.", "Delete", "Cancel", { deleting = false }) { deleting = false; vm.deleteAll() }
+}
+
+private val BACKUP_TYPES = arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BackupCard(vm: MainViewModel) {
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { it?.let(vm::saveBackup) }
+    val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::openBackup) }
+    val b = vm.backup
+    Section("Backup") {
+        b.at?.let { Line("Last saved", ago(it), if (b.auto) "Updated by itself about once a day when you open the app" else null) }
+        if (b.failed) Text("The last backup didn't work. The file may have been moved or deleted. Save a new one.", style = body(16, Bad, 600))
+        else if (b.at == null) Note("Save everything to one file, so changing phones or removing the app loses nothing. Pick a place outside this phone, such as Google Drive, to survive a lost phone.")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val name = "rep-vitals-backup.zip"
+            if (b.at == null || b.failed) MainButton("Save a backup") { save.launch(name) } else QuietButton("Save another") { save.launch(name) }
+            QuietButton("Restore") { open.launch(BACKUP_TYPES) }
+        }
+        if (b.undo) Link("Undo the last restore") { vm.undoRestore() }
+        Note("The file holds your health data and isn't locked, so keep it private.", Muted)
+    }
 }
 
 private val REP_NAMES = mapOf(0 to "steps", 2 to "heart rate", 4 to "SpO₂", 8 to "skin temperature", 15 to "sleep", 16 to "naps", 19 to "breathing", 20 to "walks and runs", 21 to "body energy", 22 to "stress", 23 to "battery", 27 to "series 27")

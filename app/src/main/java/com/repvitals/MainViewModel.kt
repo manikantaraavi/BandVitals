@@ -39,6 +39,7 @@ data class Live(
 }
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
+    init { Backup.repair(app) }
     private val store = Store(app)
     private val health = HealthSource(app)
     val ble = BleBand(app)
@@ -166,7 +167,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (saved.profile != profile) return // changed or deleted meanwhile
         repUnconfirmed = decoded.first; lastRead = repRaw.lastRead()
-        update(saved.with(decoded.second, decoded.third, timedReady)); refreshWidgets()
+        update(saved.with(decoded.second, decoded.third, timedReady)); refreshWidgets(); refreshBackup()
     }
 
     private fun onBeat(bpm: Int, rr: List<Double>) {
@@ -248,7 +249,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     catch (e: CancellationException) { throw e }
                     catch (e: RepBusy) { busy = e.wait }
                     catch (e: Exception) { if (!auto && !worked) { message = e.message ?: "Lost the band"; return@launch } }
-                    repBpm = null; liveStep = if (busy > 3_000) "NoiseFit is using the band. Live follows when it is done." else if (busy > 0) "Your band is being read. Live follows in a moment." else "Out of reach. Trying again soon."
+                    repBpm = null; liveStep = if (busy > 3_000) "Another app seems to be using the band, most likely NoiseFit. Trying again in a minute." else if (busy > 0) "Your band is being read. Live follows in a moment." else "Out of reach. Trying again soon."
                     delay(if (busy > 0) busy else 30_000)
                 }
             } finally { liveStep = null; repBpm = null }
@@ -359,7 +360,54 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         discardLive()
     }
 
-    fun deleteAll() { extras = Extras(); battery = null; batteryAt = null; power = Power(emptyList()); naps = emptyList(); Calibrate.clear(getApplication()); bandJob?.cancel(); syncJob?.cancel(); lastRead = null; Coach.clear(getApplication()); note = null; noteFacts = emptyList(); RepJob.cancel(getApplication()); ble.close(); stopRepLive(); repRaw.clear(); phoneSteps.clear(); timedSteps = emptyList(); pulse = emptyMap(); trace = emptyList(); repReport = null; repUnconfirmed = emptyList(); discardLive(); sources = emptyList(); water.clear(); Goals.clear(getApplication()); RepLog.clear(getApplication()); update(Saved()); store.deleteCopies() }
+    fun deleteAll() { extras = Extras(); battery = null; batteryAt = null; power = Power(emptyList()); naps = emptyList(); Calibrate.clear(getApplication()); bandJob?.cancel(); syncJob?.cancel(); lastRead = null; Coach.clear(getApplication()); note = null; noteFacts = emptyList(); RepJob.cancel(getApplication()); ble.close(); stopRepLive(); repRaw.clear(); phoneSteps.clear(); timedSteps = emptyList(); pulse = emptyMap(); trace = emptyList(); repReport = null; repUnconfirmed = emptyList(); discardLive(); sources = emptyList(); water.clear(); Backup.clear(getApplication()); showBackup(); Goals.clear(getApplication()); RepLog.clear(getApplication()); update(Saved()); store.deleteCopies() }
+    // ---- Backup --------------------------------------------------------------------------
+    /** [auto]: the app refreshes the file by itself. */
+    class BackupState(val at: Long?, val auto: Boolean, val failed: Boolean, val undo: Boolean)
+    private fun backupState() = getApplication<Application>().let { c -> BackupState(Backup.savedAt(c), Backup.file(c) != null, Backup.failed(c), Backup.canUndo(c)) }
+    var backup by mutableStateOf(backupState()); private set
+    private fun showBackup() { backup = backupState() }
+    /** A checked backup waiting for your yes. */
+    class Waiting(val info: Backup.Info, val bytes: ByteArray)
+    var waiting by mutableStateOf<Waiting?>(null)
+    private var backingUp = false
+    private fun words(e: Exception, other: String) = if (e is BackupException) e.message!! else other
+
+    fun saveBackup(uri: android.net.Uri) = viewModelScope.launch {
+        val c = getApplication<Application>()
+        message = try { withContext(Dispatchers.IO) { Backup.choose(c, uri); Backup.write(c, uri) }; RepLog.add(c, RepLog.What.BACKUP, "auto" to false); "Backup saved and checked" }
+            catch (e: CancellationException) { throw e } catch (e: Exception) { RepLog.fault(c, RepLog.What.BACKUP_FAILED, e); words(e, "Couldn't save the backup") }
+        showBackup()
+    }
+    /** Once a day, quietly. A failure shows on the Band page. */
+    private fun refreshBackup() {
+        val c = getApplication<Application>(); if (backingUp || saved.profile == null || !Backup.due(c)) return
+        backingUp = true
+        viewModelScope.launch {
+            try { withContext(Dispatchers.IO) { Backup.write(c, Backup.file(c)!!) }; RepLog.add(c, RepLog.What.BACKUP, "auto" to true) }
+            catch (e: CancellationException) { throw e } catch (e: Exception) { RepLog.fault(c, RepLog.What.BACKUP_FAILED, e) } finally { backingUp = false }
+            showBackup()
+        }
+    }
+    fun openBackup(uri: android.net.Uri) = viewModelScope.launch {
+        try { waiting = withContext(Dispatchers.IO) { val b = Backup.read(getApplication(), uri); Waiting(Backup.check(b), b) } }
+        catch (e: CancellationException) { throw e } catch (e: Exception) { message = words(e, "Couldn't open that file") }
+    }
+    fun restoreBackup() { val w = waiting ?: return; waiting = null; swap("Restored ${w.info.days} days") { Backup.restore(it, w.bytes) } }
+    fun undoRestore() = swap("Your earlier data is back") { Backup.undo(it) }
+    private fun swap(done: String, work: (Application) -> Unit) = viewModelScope.launch {
+        val c = getApplication<Application>()
+        try {
+            // Nothing may write old readings over the restored ones.
+            RepJob.cancel(c); liveJob?.cancelAndJoin(); bandJob?.cancelAndJoin(); syncJob?.cancelAndJoin()
+            withContext(Dispatchers.IO) { work(c) }; RepLog.add(c, RepLog.What.RESTORED); message = done
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { RepLog.fault(c, RepLog.What.BACKUP_FAILED, e); message = words(e, "Couldn't restore. Your data was not changed.") }
+        apply(withContext(Dispatchers.IO) { store.open() }.saved); water.load(); Goals.load(c); note = null; noteFacts = emptyList(); extras = Extras(); naps = emptyList(); pulse = emptyMap()
+        looks.getString("mode", null)?.let { m -> Mode.entries.firstOrNull { it.name == m } }?.let { mode = it }
+        if (saved.profile != null) { RepJob.schedule(c); decodeBand(); sync() }
+        showBackup(); refreshWidgets()
+    }
+
     /** Writes the app log to a file you choose. */
     fun saveLog(uri: android.net.Uri) = viewModelScope.launch {
         message = try { withContext(Dispatchers.IO) { getApplication<Application>().contentResolver.openOutputStream(uri)!!.use { it.write(RepLog.lines(getApplication()).joinToString("\n").toByteArray()) } }; "Log saved" }

@@ -10,7 +10,7 @@ import java.time.format.DateTimeFormatter
  * never a reading, the band's address or an error's own text.
  */
 object RepLog {
-    enum class What { READ, READ_END, LINK, NO_LIST, SILENT, FAILED, JOB, JOB_END, DECODE_FAILED, FILE_SET_ASIDE, SAVE_FAILED, CRASH }
+    enum class What { READ, READ_END, LINK, NO_LIST, SILENT, FAILED, JOB, JOB_END, DECODE_FAILED, FILE_SET_ASIDE, SAVE_FAILED, BACKUP, BACKUP_FAILED, RESTORED, CRASH }
     enum class Why { DONE, BUSY, FAILED, STOPPED }
     private const val LIMIT = 256 * 1024
     private val TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")

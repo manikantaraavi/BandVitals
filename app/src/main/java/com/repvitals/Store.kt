@@ -93,15 +93,7 @@ class Store(context: Context) {
 
     fun load(): Saved = open().saved
     fun open(): Opened = if (file.exists()) read(file) else Opened(Saved(), 0, false)
-    private fun read(f: File): Opened {
-        val o = runCatching { JSONObject(f.readText()) }.getOrNull() ?: return Opened(Saved(), 0, true)
-        var skipped = 0
-        fun layer(k: String): Days = days(o, k) { skipped++ }
-        val p = runCatching { profile(o) }.getOrElse { skipped++; null }
-        val s = Saved(profile = p, synced = layer("synced"), manual = layer("manual"), live = layer("live"), band = layer("band"),
-            bandAddress = if (o.has("bandAddress")) o.optString("bandAddress") else null, history = layer("history"), phone = layer("phone"), phoneAll = layer("phoneAll"), check = layer("check"))
-        return Opened(s, skipped, false)
-    }
+    private fun read(f: File) = parse(runCatching { f.readText() }.getOrDefault(""))
     /** Keeps a damaged file for later instead of writing over it, and returns yesterday's copy if the file was lost completely. */
     fun setAside(lost: Boolean): Saved? {
         val dir = file.parentFile!!; val to = File(dir, "vitals.bad-${System.currentTimeMillis()}")
@@ -112,9 +104,6 @@ class Store(context: Context) {
     /** For "Delete all data": no copy may stay behind. */
     fun deleteCopies() { spare.delete(); file.parentFile!!.listFiles { f -> f.name.startsWith("vitals.bad-") }.orEmpty().forEach { it.delete() } }
 
-    private fun profile(o: JSONObject) = o.optJSONObject("profile")?.let {
-        Profile(LocalDate.parse(it.getString("birth")), it.getBoolean("male"), it.getDouble("height"), it.getDouble("weight"), it.getDouble("need"))
-    }
 
     /** Reads an import file: {"repVitals":1, "profile":{...optional}, "days":{"2026-12-01":{"RHR":53,...}}}. */
     fun parseImport(text: String): Pair<Profile?, Days> {
@@ -146,11 +135,26 @@ class Store(context: Context) {
         d.forEach { (date, m) -> root.put(date.toString(), JSONObject().also { j -> m.forEach { (k, v) -> j.put(k.name, v) } }) }
     }
 
-    private fun days(o: JSONObject, key: String, bad: (() -> Unit)? = null): Days {
-        val root = o.optJSONObject(key) ?: return emptyMap()
-        return root.keys().asSequence().mapNotNull { d ->
-            try { val j = root.getJSONObject(d); LocalDate.parse(d) to Metric.entries.filter { j.has(it.name) }.associateWith { j.getDouble(it.name) } }
-            catch (e: Exception) { if (bad == null) throw e; bad(); null }
-        }.toMap()
+    companion object {
+        fun parse(text: String): Opened {
+            val o = runCatching { JSONObject(text) }.getOrNull() ?: return Opened(Saved(), 0, true)
+            var skipped = 0
+            fun layer(k: String): Days = days(o, k) { skipped++ }
+            val p = runCatching { profile(o) }.getOrElse { skipped++; null }
+            val s = Saved(profile = p, synced = layer("synced"), manual = layer("manual"), live = layer("live"), band = layer("band"),
+                bandAddress = if (o.has("bandAddress")) o.optString("bandAddress") else null, history = layer("history"), phone = layer("phone"), phoneAll = layer("phoneAll"), check = layer("check"))
+            return Opened(s, skipped, false)
+        }
+        private fun profile(o: JSONObject) = o.optJSONObject("profile")?.let {
+            Profile(LocalDate.parse(it.getString("birth")), it.getBoolean("male"), it.getDouble("height"), it.getDouble("weight"), it.getDouble("need"))
+        }
+
+        private fun days(o: JSONObject, key: String, bad: (() -> Unit)? = null): Days {
+            val root = o.optJSONObject(key) ?: return emptyMap()
+            return root.keys().asSequence().mapNotNull { d ->
+                try { val j = root.getJSONObject(d); LocalDate.parse(d) to Metric.entries.filter { j.has(it.name) }.associateWith { j.getDouble(it.name) } }
+                catch (e: Exception) { if (bad == null) throw e; bad(); null }
+            }.toMap()
+        }
     }
 }

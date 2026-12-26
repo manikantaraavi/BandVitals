@@ -254,6 +254,9 @@ class RepBand(private val context: Context) {
         }
     }
 
+    /** Whether some app already holds a link to the band. With the Bluetooth switch off Android won't say, so then it counts as held. */
+    private fun taken(d: BluetoothDevice) = manager?.adapter?.isEnabled != true || runCatching { manager.getConnectedDevices(BluetoothProfile.GATT).any { it.address == d.address } }.getOrDefault(true)
+
     private suspend fun <T> session(address: String?, step: (String) -> Unit, search: Boolean = true, listen: Boolean = !search, block: suspend Link.(String) -> T): T {
         // The last session may still be saying goodbye.
         if (withTimeoutOrNull(6_000) { lock.lock(); true } != true) throw RepBusy("The band is being read right now. Try again in a minute.")
@@ -261,17 +264,26 @@ class RepBand(private val context: Context) {
             step("Looking for your band (up to 45 seconds). If it isn't found, put it on its charging dock so the light flashes blue.")
             val d = find(address, search)
             step("Connecting…")
+            // Checked before we connect, as afterwards the list shows our own link. The end of our last one may still be on it for a moment.
+            var shared = listen && taken(d); if (shared) { delay(2_500); shared = taken(d) }
             val link = Link()
             try {
                 link.open(d)
                 // On automatic reads NoiseFit goes first: both would answer the same transfers and could stall each other.
-                if (listen && withTimeoutOrNull(2_000) { link.inbox.receive() } != null) throw RepBusy("NoiseFit is using the band", 60_000)
+                if (listen && withTimeoutOrNull(2_000) { link.inbox.receive() } != null) {
+                    if (shared) throw RepBusy("Another app is using the band", 60_000)
+                    // Nobody else holds the band, so this is our own stream, left on when Android closed the app.
+                    LiveMark.set(context, true)
+                }
                 // Separate scope: after a cancel, the closing "stop live" command still needs its acknowledgements.
                 val pump = CoroutineScope(Dispatchers.Default).launch {
                     try { link.pump() } catch (e: CancellationException) { throw e }
                     catch (e: Exception) { link.acks.close(e); link.messages.close(e) }
                 }
-                try { return link.block(d.address) } finally { pump.cancel() }
+                try {
+                    if (LiveMark.left(context)) withTimeoutOrNull(5_000) { try { link.send(RepProtocol.live(false)); LiveMark.set(context, false) } catch (e: RepException) { } }
+                    return link.block(d.address)
+                } finally { pump.cancel() }
             } finally {
                 // Closing before the goodbye arrives can leave Android holding the link.
                 withContext(NonCancellable) { runCatching { link.gatt.disconnect(); withTimeoutOrNull(1_500) { link.gone.await() }; link.gatt.close() } }
@@ -335,6 +347,7 @@ class RepBand(private val context: Context) {
 
     /** The live report carries today's step total, even when the stored record isn't ready. Optional: never fails a read. */
     private suspend fun Link.stepsNow(): Int? = try {
+        LiveMark.set(context, true)
         send(RepProtocol.live(true))
         withTimeoutOrNull(12_000) {
             var m = messages.receive()
@@ -342,13 +355,14 @@ class RepBand(private val context: Context) {
             RepProtocol.decodeLiveSteps(m)
         }
     } catch (e: RepException) { null }
-    finally { withContext(NonCancellable) { withTimeoutOrNull(3_000) { runCatching { send(RepProtocol.live(false)) } } } }
+    finally { withContext(NonCancellable) { withTimeoutOrNull(3_000) { runCatching { send(RepProtocol.live(false)); LiveMark.set(context, false) } } } }
 
     /** Streams heart rate and today's step total (about every 10 s) until cancelled. Heart rate is null when the band has no pulse. */
     suspend fun live(address: String?, step: (String) -> Unit, battery: (RepProtocol.Battery) -> Unit = {}, auto: Boolean = false, report: (Int?, Int?) -> Unit): Unit = session(address, step, listen = auto) {
         var seen = System.currentTimeMillis()
         try {
             while (true) {
+                LiveMark.set(context, true)
                 send(RepProtocol.live(true))
                 step("Live from your band")
                 withTimeoutOrNull(10_000) {
@@ -364,6 +378,13 @@ class RepBand(private val context: Context) {
                 }
                 if (System.currentTimeMillis() - seen > 30_000) report(null, null)
             }
-        } finally { withContext(NonCancellable) { withTimeoutOrNull(3_000) { runCatching { send(RepProtocol.live(false)) } } } }
+        } finally { withContext(NonCancellable) { withTimeoutOrNull(3_000) { runCatching { send(RepProtocol.live(false)); LiveMark.set(context, false) } } } }
     }
+}
+
+/** Remembers that the band was asked to send live readings and hasn't yet been told to stop, even if Android closes the app in between. */
+object LiveMark {
+    private fun prefs(c: Context) = c.getSharedPreferences("live", Context.MODE_PRIVATE)
+    fun set(c: Context, on: Boolean) { if (left(c) != on) prefs(c).edit().putBoolean("on", on).commit() }
+    fun left(c: Context) = prefs(c).getBoolean("on", false)
 }

@@ -33,7 +33,8 @@ object Goals {
 class Water(private val file: File) {
     constructor(c: Context) : this(File(c.filesDir, "user/water.json"))
     var days by mutableStateOf<Map<LocalDate, List<Int>>>(emptyMap()); private set
-    init { runCatching { if (file.exists()) JSONObject(file.readText()).let { o -> days = o.keys().asSequence().associate { k -> LocalDate.parse(k) to o.getJSONArray(k).let { a -> List(a.length()) { a.getInt(it) } } } } } }
+    init { load() }
+    fun load() { days = emptyMap(); runCatching { if (file.exists()) JSONObject(file.readText()).let { o -> days = o.keys().asSequence().associate { k -> LocalDate.parse(k) to o.getJSONArray(k).let { a -> List(a.length()) { a.getInt(it) } } } } } }
     fun total(d: LocalDate) = days[d].orEmpty().sum()
     fun add(d: LocalDate, ml: Int) { if (ml in 1..3000 && total(d) + ml <= 15_000) put(d, days[d].orEmpty() + ml) }
     fun undo(d: LocalDate) = put(d, days[d].orEmpty().dropLast(1))
