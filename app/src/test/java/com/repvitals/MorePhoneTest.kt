@@ -23,6 +23,14 @@ import java.time.LocalDate
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [32])
 class NudgeTest {
+    @Test fun openingTheAppAfterMidnightKeepsTheReminder() {
+        val p = Profile(LocalDate.of(1995, 5, 5), true, 178.0, 76.0, 8.0)
+        for ((bed, times) in listOf(1.5 to listOf(0), 6.0 to listOf(1, 4))) for (h in times) {
+            val late: Days = (0L..13L).associate { t.minusDays(it) to mapOf(Metric.SLEEP to 8.0, Metric.BED to bed, Metric.WAKE to bed + 8.5, Metric.AWAKE to .5) }
+            val at = Nudge.windAt(Insights.tonight(late, 8.0, t).bed, t.atTime(18, 0))!!
+            Nudge.clear(c); Nudge.plan(c, late, p, t.atTime(18, 0)); Nudge.plan(c, late, p, t.plusDays(1).atTime(h, 5)); Nudge.wind(c, at); assertEquals("opened at $h:05", t.toString(), Nudge.sent(c, Nudge.Kind.WIND))
+        }
+    }
     private val c = ApplicationProvider.getApplicationContext<Context>(); private val t = LocalDate.now()
     private val notes get() = shadowOf(c.getSystemService(NotificationManager::class.java)).allNotifications.map { it.extras.getString("android.title") }
     private val days: Days = (0L..13L).associate { t.minusDays(it) to mapOf(Metric.SLEEP to 8.0, Metric.BED to -1.0, Metric.WAKE to 7.0, Metric.AWAKE to .5) }

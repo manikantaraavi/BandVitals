@@ -38,8 +38,10 @@ class Power(points: List<Pair<LocalDateTime, Int>>) {
     companion object {
         fun of(all: List<RepProtocol.Series>, raw: RepRaw): Power {
             val now = LocalDateTime.now()
+            // The band writes local time. After a flight, what the app saw must be put in the time of the place each day was read in, or the two zigzag.
+            val here = java.time.ZoneId.systemDefault(); val zones = all.mapNotNull { s -> s.zone?.let { s.date to it } }.toMap()
             return Power(all.filter { it.metric == RepProtocol.M_BATTERY }.flatMap { RepProtocol.slots(it) }.filter { it.second in 1..100 && it.first <= now } +
-                raw.batteryLog().map { (t, b) -> java.time.Instant.ofEpochMilli(t).atZone(java.time.ZoneId.systemDefault()).toLocalDateTime() to b.percent })
+                raw.batteryLog().map { (t, b) -> val i = java.time.Instant.ofEpochMilli(t); i.atZone(zones[i.atZone(here).toLocalDate()] ?: here).toLocalDateTime() to b.percent })
         }
     }
 }

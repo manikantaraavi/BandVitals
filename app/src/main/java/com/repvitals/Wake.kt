@@ -66,12 +66,12 @@ object Wake {
     fun restore(c: Context, now: LocalDateTime = LocalDateTime.now(), tell: Boolean = true) {
         strength = Strength.entries.find { it.name == prefs(c).getString("strength", null) } ?: Strength.STRONG
         val w = runCatching { LocalDateTime.parse(prefs(c).getString("at", null)) }.getOrNull()
-        if (w == null) at = null else if (w > now) set(c, w) else if (!ringing && Duration.between(w, now).toMinutes() >= 1) { rang(c); if (tell) missed(c, w) }
+        if (w == null) at = null else if (w > now) set(c, w) else if (!ringing && Duration.between(w, now).toMinutes() >= 1) { off(c); if (tell) missed(c, w) }
     }
-    /** The phone was off or restarting at that time. */
+    /** The phone was off or restarting at that time, or a flight or a clock change jumped over it. */
     private fun missed(c: Context, w: LocalDateTime) { runCatching { val m = c.getSystemService(NotificationManager::class.java)
         m.createNotificationChannel(NotificationChannel("wake_missed", "Missed alarm", NotificationManager.IMPORTANCE_DEFAULT))
-        m.notify(84, Notification.Builder(c, "wake_missed").setSmallIcon(R.drawable.ic_note).setContentTitle("Your ${clock(w.hour + w.minute / 60.0)} alarm didn't buzz").setContentText("The phone was off or restarting then.").setContentIntent(open(c)).setAutoCancel(true).build()) } }
+        m.notify(84, Notification.Builder(c, "wake_missed").setSmallIcon(R.drawable.ic_note).setContentTitle("Your ${clock(w.hour + w.minute / 60.0)} alarm didn't buzz").setContentText("The phone was off or its clock changed.").setContentIntent(open(c)).setAutoCancel(true).build()) } }
     fun clear(c: Context) { off(c); if (ringing) c.stopService(Intent(c, WakeService::class.java)); prefs(c).edit().clear().apply(); strength = Strength.STRONG }
 
     @Suppress("DEPRECATION") private fun motor(c: Context): Vibrator = if (Build.VERSION.SDK_INT >= 31) c.getSystemService(VibratorManager::class.java).defaultVibrator else c.getSystemService(Vibrator::class.java)
@@ -80,6 +80,9 @@ object Wake {
     @Suppress("DEPRECATION") internal fun buzz(c: Context, s: Strength, again: Boolean) { val m = motor(c); val times = longArrayOf(0, s.on, s.off); val r = if (again) 1 else -1
         val e = if (m.hasAmplitudeControl()) VibrationEffect.createWaveform(times, intArrayOf(0, s.power, 0), r) else VibrationEffect.createWaveform(times, r)
         runCatching { if (Build.VERSION.SDK_INT >= 33) m.vibrate(e, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_ALARM)) else m.vibrate(e, AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).build()) } }
+    /** One short pattern, for when a notification can't do it. */
+    internal fun tick(c: Context, times: LongArray) { val e = VibrationEffect.createWaveform(times, -1)
+        runCatching { if (Build.VERSION.SDK_INT >= 33) motor(c).vibrate(e, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_NOTIFICATION)) else motor(c).vibrate(e) } }
     internal fun quiet(c: Context) = motor(c).cancel()
 }
 
@@ -112,7 +115,7 @@ class WakeService : Service() {
 }
 
 /** Android forgets alarms when the phone restarts. */
-class WakeAgain : BroadcastReceiver() { override fun onReceive(c: Context, i: Intent) { if (i.action in ACTIONS) Wake.restore(c) }
+class WakeAgain : BroadcastReceiver() { override fun onReceive(c: Context, i: Intent) { if (i.action in ACTIONS) { Wake.restore(c); if (i.action != Intent.ACTION_LOCKED_BOOT_COMPLETED) runCatching { Nudge.restore(c) } } }
     companion object { val ACTIONS = setOf(Intent.ACTION_LOCKED_BOOT_COMPLETED, Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_TIMEZONE_CHANGED, Intent.ACTION_TIME_CHANGED) } }
 
 /** On top of Today while it buzzes. */
@@ -124,7 +127,7 @@ internal fun RingingCard() { if (Wake.ringing) { val c = LocalContext.current; P
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AlarmPanel(usual: Double?, short: Boolean = false, say: (String) -> Unit) {
-    val c = LocalContext.current; var picking by remember { mutableStateOf(false) }; val at = Wake.at
+    val c = LocalContext.current; var picking by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }; val at = Wake.at
     val now by produceState(LocalDateTime.now(), at) { while (true) { value = LocalDateTime.now(); kotlinx.coroutines.delay(20_000) } }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (!it) say("The alarm still buzzes, but you can stop it only in the app") }
     Panel("Silent alarm") {
@@ -144,7 +147,7 @@ internal fun AlarmPanel(usual: Double?, short: Boolean = false, say: (String) ->
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun PickTime(first: LocalTime, close: () -> Unit, done: (LocalTime) -> Unit) = Dialog(close) {
-    val s = rememberTimePickerState(first.hour, first.minute, false)
+    val s = rememberTimePickerState(first.hour, first.minute, android.text.format.DateFormat.is24HourFormat(LocalContext.current))
     Column(Modifier.background(PanelTop, RoundedCornerShape(28.dp)).verticalScroll(rememberScrollState()).padding(20.dp), Arrangement.spacedBy(16.dp), Alignment.CenterHorizontally) {
         Text("Wake me at", Modifier.fillMaxWidth().semantics { heading() }, style = display(20, weight = 500))
         TimePicker(s, colors = TimePickerDefaults.colors(clockDialColor = Sunk, clockDialSelectedContentColor = SignalInk, clockDialContentColor = Ink, selectorColor = Signal, containerColor = PanelTop, periodSelectorBorderColor = Muted, periodSelectorSelectedContainerColor = androidx.compose.ui.graphics.lerp(PanelTop, Signal, .3f), periodSelectorContainerColor = PanelTop,

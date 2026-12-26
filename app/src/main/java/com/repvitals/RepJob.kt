@@ -22,6 +22,7 @@ class RepJob : JobService() {
         val alarm = params.jobId != ID
         RepLog.add(this, RepLog.What.JOB, "alarm" to alarm)
         running[params.jobId] = scope.launch {
+            val had = !gone()
             runCatching { PhoneSteps(this@RepJob).sample() }
             // Any failure (out of range, busy, permission removed) just waits for the next hour.
             runCatching {
@@ -32,6 +33,8 @@ class RepJob : JobService() {
                     withTimeoutOrNull(if (alarm) 50_000L else 4 * 60_000L) { RepBand(this@RepJob).sync(saved.bandAddress, RepRaw(this@RepJob), search = false, all = false) {} }
             }
             runCatching { PhoneSteps(this@RepJob).sample() }
+            // "Delete all data" while this was reading: what it saved goes too.
+            if (had && gone()) { RepRaw(this@RepJob).clear(); PhoneSteps(this@RepJob).clear() }
             if (isActive) runCatching { remind() }
             if (isActive) runCatching { note() }
             if (isActive) runCatching { Widgets.refresh(this@RepJob) }
@@ -42,12 +45,14 @@ class RepJob : JobService() {
         }
         return true
     }
+    private fun gone() = runCatching { Store(this).load().profile == null }.getOrDefault(false)
     /** Tonight's reminders, worked out from the newest readings each evening hour. */
     private fun remind() {
         val now = java.time.LocalDateTime.now(); if (now.hour !in 17..23) return
         val saved = Store(this).load(); val p = saved.profile ?: return
         val raw = RepRaw(this); val from = now.toLocalDate().minusDays(30); val all = raw.load(from.minusDays(1))
         val days = saved.with(Calibrate.days(this, all, saved, from).first, PhoneDays(emptyMap(), emptyMap()), false).merged()
+        if (gone()) return
         Nudge.plan(this, days, p, now)
         raw.batteryLog().lastOrNull()?.takeIf { it.second.charge != 1 && it.second.charge != 3 && it.first > System.currentTimeMillis() - 3 * 3_600_000 }?.let { Nudge.charge(this, it.second.percent, Power.of(all, raw).perDay, Insights.tonight(days, p.sleepNeedH, now.toLocalDate()).wake, now) }
     }
@@ -60,10 +65,15 @@ class RepJob : JobService() {
         val raw = RepRaw(this); val from = today.minusDays(30); val all = raw.load(from.minusDays(1))
         val read = Calibrate.days(this, all, saved, from).first
         // Without the band's own sleep record, a breath in the last hour may mean you're still asleep.
-        // Up at 4 may only be a break: before 7, wait until you have been up for an hour.
-        if (slot == Coach.Slot.MORNING && now.hour < 7 && read[today]?.get(Metric.WAKE)?.let { now.hour + now.minute / 60.0 < it + 1 } != false) return
+        // Up at 4 may only be a break, and a record read while you still sleep looks finished: wait until you have been up for a while.
+        if (slot == Coach.Slot.MORNING && Coach.stillNight(read[today]?.get(Metric.WAKE), now.toLocalTime())) return
         if (slot == Coach.Slot.MORNING && Metric.AWAKE !in read[today].orEmpty() && all.any { s -> s.metric == RepProtocol.M_BREATH && RepProtocol.slots(s).any { it.first > now.minusMinutes(60) } }) return
-        Coach.notify(this, saved.with(read, PhoneSteps(this).unworn(emptyList(), all, from, raw.stepsRead()), false).merged(), p, slot,
+        var days = saved.with(read, PhoneSteps(this).unworn(emptyList(), all, from, raw.stepsRead()), false).merged()
+        // An evening note must not report this morning's steps as today's.
+        if (slot == Coach.Slot.EVENING && System.currentTimeMillis() - (raw.lastRead() ?: 0L) > 2 * 3_600_000L) days = days + (today to days[today].orEmpty() - Metric.TRIMP - (if (PhoneSteps(this).allowed()) emptySet<Metric>() else setOf(Metric.STEPS)))
+        val cut = Findings.cut(all.lastOrNull { it.metric == RepProtocol.M_HR && it.date == today }?.let(RepProtocol::bins), days[today].orEmpty(), p.sleepNeedH, false)
+        if (gone()) return
+        Coach.notify(this, days, p, slot, cut = cut,
             battery = raw.batteryLog().lastOrNull()?.takeIf { it.second.charge != 1 && it.first > System.currentTimeMillis() - 6 * 3_600_000 }?.second?.percent)
     }
 

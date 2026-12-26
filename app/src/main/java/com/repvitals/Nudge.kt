@@ -40,6 +40,9 @@ object Nudge {
     /** Sets tonight's wind-down alarm again from the newest readings. Asking twice only moves the same alarm. */
     fun plan(c: Context, days: Days, p: Profile, now: LocalDateTime = LocalDateTime.now()) {
         if (!on(c, Kind.WIND) || !Coach.allowed(c)) return
+        // After midnight, last evening's reminder can still be ahead for someone who goes to bed late.
+        fun <T> kept(k: String, read: (String) -> T) = runCatching { prefs(c).getString(k, null)?.let(read) }.getOrNull()
+        if (kept("for", LocalDateTime::parse)?.isAfter(now) == true && kept("night", LocalDate::parse) == now.toLocalDate().minusDays(1)) return
         val bed = Insights.tonight(days, p.sleepNeedH, now.toLocalDate()).bed; val at = windAt(bed, now)
         // Without a time for tonight, one planned from older readings must not ring.
         if (at == null) { if (runCatching { LocalDateTime.parse(prefs(c).getString("for", null)) }.getOrNull()?.isAfter(now) == true) { cancel(c); prefs(c).edit().remove("for").apply() }; return }
@@ -47,6 +50,10 @@ object Nudge {
         prefs(c).edit().putFloat("bed", bed!!.toFloat()).putString("for", at.toString()).putString("night", now.toLocalDate().toString()).apply()
         c.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(), intent(c))
     }
+    /** Android forgets alarms on a restart. The time was worked out before, so it only needs setting again. */
+    fun restore(c: Context, now: LocalDateTime = LocalDateTime.now()) { if (!on(c, Kind.WIND)) return
+        val at = runCatching { LocalDateTime.parse(prefs(c).getString("for", null)) }.getOrNull()?.takeIf { it > now } ?: return
+        c.getSystemService(AlarmManager::class.java).setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(), intent(c)) }
     /** The alarm rang. An alarm that Android held back for over half an hour, or that belongs to another day, says nothing. */
     fun wind(c: Context, now: LocalDateTime = LocalDateTime.now()) {
         val at = runCatching { LocalDateTime.parse(prefs(c).getString("for", null)) }.getOrNull() ?: return
