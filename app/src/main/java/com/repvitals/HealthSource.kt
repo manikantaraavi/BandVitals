@@ -38,7 +38,7 @@ class HealthSource(private val context: Context) {
     private val client by lazy { HealthConnectClient.getOrCreate(context) }
     suspend fun granted(): Set<String> = client.permissionController.getGrantedPermissions() intersect PERMISSIONS
 
-    suspend fun sync(profile: Profile?, today: LocalDate = LocalDate.now()): SyncResult {
+    suspend fun sync(profile: Profile?, today: LocalDate = LocalDate.now(), known: Days = emptyMap()): SyncResult {
         val zone = ZoneId.systemDefault()
         val first = today.minusDays(if (HISTORY in client.permissionController.getGrantedPermissions()) 89 else 29)
         // Start 12 h early so the first night's sleep isn't cut in half.
@@ -111,8 +111,8 @@ class HealthSource(private val context: Context) {
             night.forEach { (d, v) -> put(d, m, v.average()) }
         }
         // HRV runs lower while awake, so a daytime average would look like bad recovery. Use sleep readings only.
-        hrv.mapNotNull { h -> night(h.time)?.let { it to h.heartRateVariabilityMillis } }
-            .groupBy({ it.first }, { it.second }).forEach { (d, v) -> put(d, Metric.HRV, v.average()) }
+        hrv.filter { it.heartRateVariabilityMillis in Metric.HRV.min..Metric.HRV.max }.mapNotNull { h -> night(h.time)?.let { Triple(it, h.metadata.dataOrigin.packageName, h.heartRateVariabilityMillis) } }
+            .groupBy { it.first }.forEach { (d, v) -> put(d, Metric.HRV, oneApp(v.map { it.second to it.third }).average()) }
         nightly(resp, Metric.RESP, true, { it.time }, { it.rate })
         // NoiseFit leaves out every reading under 95 before sharing, and writes 95 when none are left: not usable.
         nightly(spo2.filter { it.metadata.dataOrigin.packageName != "com.noisefit" }, Metric.SPO2, false, { it.time }, { it.percentage.value })
@@ -129,11 +129,11 @@ class HealthSource(private val context: Context) {
             val s = densest(samples.filter { x -> sessions.any { x.second >= it.startTime && x.second <= it.endTime } })
             if (s.size >= 10) put(d, Metric.RHR, percentile(s.map { it.third }, .10))
         }
-        rhr.groupBy { it.time.day() }.forEach { (d, v) -> put(d, Metric.RHR, v.map { it.beatsPerMinute.toDouble() }.average()) }
+        rhr.filter { it.beatsPerMinute.toDouble() in Metric.RHR.min..Metric.RHR.max }.groupBy { it.time.day() }.forEach { (d, v) -> put(d, Metric.RHR, oneApp(v.map { it.metadata.dataOrigin.packageName to it.beatsPerMinute.toDouble() }).average()) }
 
         if (profile != null) hrByDay.forEach { (d, s) ->
             if (Scoring.enough(s.map { it.second.toEpochMilli() }, d)) put(d, Metric.TRIMP, Scoring.trimp(
-                s.map { it.second.toEpochMilli() to it.third }, Insights.restFor(days, d), profile.maxHr(d), profile.male))
+                s.map { it.second.toEpochMilli() to it.third }, Insights.restFor(Insights.rests(days, known), d), profile.maxHr(d), profile.male))
         }
 
         // Aggregation lets Health Connect remove phone/band double counting.
@@ -158,11 +158,14 @@ private val AWAKE_STAGES = setOf(SleepSessionRecord.STAGE_TYPE_AWAKE, SleepSessi
 private fun hours(a: Instant, b: Instant) = Duration.between(a, b).toMillis() / 3_600_000.0
 internal fun percentile(v: List<Double>, p: Double) = v.sorted().let { it[((it.size - 1) * p).toInt()] }
 
+/** Two devices measure on their own scales, so their average is neither. The band's own app first, else whichever wrote most. */
+internal fun oneApp(l: List<Pair<String, Double>>): List<Double> = l.groupBy({ it.first }, { it.second }).let { g -> g["com.noisefit"] ?: g.values.maxBy { it.size } }
+
 /** Each day's night, with every part of it in order, by the same rule as the band's own records. */
 internal fun <T> mainSleeps(all: List<T>, start: (T) -> Instant, end: (T) -> Instant, zone: ZoneId): Map<LocalDate, List<T>> {
     fun at(i: Instant) = i.atZone(zone).toLocalDateTime()
     fun length(l: List<T>) = l.sumOf { hours(start(it), end(it)) }
-    return all.sortedBy(start).fold(mutableListOf<MutableList<T>>()) { l, x -> if (l.isNotEmpty() && RepProtocol.joins(at(end(l.last().last())), at(start(x)))) l.last() += x else l += mutableListOf(x); l }
+    return all.sortedBy(start).fold(mutableListOf<MutableList<T>>()) { l, x -> if (l.isNotEmpty() && RepProtocol.joins(at(end(l.last().last())), at(start(x))) && !(l.last().size == 1 && RepProtocol.doze(at(start(l.last().last())), at(end(l.last().last())), at(start(x))))) l.last() += x else l += mutableListOf(x); l }
         .filter { !RepProtocol.onlyNap(at(start(it.first())), length(it)) }.groupBy { RepProtocol.nightDay(at(start(it.first())), at(end(it.last()))) }.mapValues { (_, l) -> l.maxBy(::length) }
 }
 

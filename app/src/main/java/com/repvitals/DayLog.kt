@@ -15,7 +15,9 @@ import java.time.LocalDateTime
 class DayLog(private val file: File) {
     constructor(c: Context) : this(File(c.filesDir, "user/daylog.json"))
     data class Span(val from: LocalDateTime, val to: LocalDateTime) {
-        fun covers(a: LocalDateTime, b: LocalDateTime): Boolean { val s = maxOf(a, from); val e = minOf(b, to); return s < e && Duration.between(s, e).seconds * 2 >= Duration.between(a, b).seconds }
+        /** All but ten minutes: a ride that went on after you marked it isn't covered yet, and can be marked again. */
+        fun covers(a: LocalDateTime, b: LocalDateTime): Boolean { val s = maxOf(a, from); val e = minOf(b, to); if (s >= e) return false
+            val part = Duration.between(s, e).seconds; val whole = Duration.between(a, b).seconds; return part * 2 >= whole && whole - part <= 600 }
     }
     data class Data(val feel: Map<LocalDate, Int> = emptyMap(), val skipped: List<Span> = emptyList())
     var data by mutableStateOf(Data()); private set

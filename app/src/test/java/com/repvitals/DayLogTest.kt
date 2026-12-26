@@ -13,6 +13,17 @@ import java.time.LocalDate
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class DayLogTest {
+    @Test fun aRideMarkedHalfwayCanBeMarkedWhole() {
+        val f = File.createTempFile("daylog", ".json").apply { delete() }; val l = DayLog(f); val a = t.atTime(9, 0); val b = t.atTime(10, 0)
+        l.skip(a, a.plusMinutes(40)); assertFalse("20 minutes of it still count", l.isSkipped(a, b)); l.skip(a, b); assertTrue(l.isSkipped(a, b)); l.count(a, b); assertFalse(l.isSkipped(a, b)); f.delete()
+    }
+    @Test fun anAlarmPassedByAFlightDoesNotRingLater() {
+        val c = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>(); val am = org.robolectric.Shadows.shadowOf(c.getSystemService(android.app.AlarmManager::class.java)); val z = java.util.TimeZone.getDefault(); Wake.clear(c)
+        try { java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Asia/Kolkata")); assertTrue(Wake.set(c, java.time.LocalDateTime.now().plusHours(2)))
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("Asia/Tokyo")); WakeAgain().onReceive(c, android.content.Intent(android.content.Intent.ACTION_TIMEZONE_CHANGED))
+            assertNull(Wake.at); assertEquals(0, am.scheduledAlarms.size)
+        } finally { java.util.TimeZone.setDefault(z); Wake.clear(c) }
+    }
     private val t = LocalDate.now().minusDays(2); private val p = Profile(LocalDate.of(1995, 5, 5), true, 178.0, 76.0, 8.0)
     @Test fun aRideMarkedNoWorkoutLeavesTheEffort() {
         // A quiet day at 60 with an hour at 140 from 9:00. One value every 30 seconds.

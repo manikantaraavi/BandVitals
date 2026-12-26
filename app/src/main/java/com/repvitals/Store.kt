@@ -42,8 +42,12 @@ data class Saved(
             // A full reading that no longer has a load, HRV, nap or enough blood oxygen for the day replaces the older one that did.
             (if (v.size > 1) (if (Metric.SLEEP in new) old - SLEEP_SET else old) - (setOf(Metric.TRIMP, Metric.HRV, Metric.NAP) + (if (Metric.SLEEP in new) setOf(Metric.SPO2) else emptySet()) - v.keys - (if (isNap(old, v)) setOf(Metric.HRV) else emptySet())) else old) + new.mapValues { (m, x) -> if (m == Metric.STEPS) maxOf(x, old[m] ?: 0.0) else x }
         })
+        // An early sleep read before midnight was filed under that evening. Once the whole night is known it belongs to the next day only.
+        val moved = read.filter { (d, v) -> v[Metric.SLEEP] != null && v[Metric.BED]?.let { b -> next.band[d.minusDays(1)]?.get(Metric.BED)?.let { kotlin.math.abs(it - 24 - b) < .1 } } == true && Metric.SLEEP !in read[d.minusDays(1)].orEmpty() }.keys.map { it.minusDays(1) }
         val kept = phone.mapValues { (d, m) -> m + (Metric.STEPS to (bandSteps(d) + (m[Metric.STEPS] ?: 0.0) - next.bandSteps(d)).coerceAtLeast(0.0)) }
-        return next.copy(phone = if (final) phone + steps.extra else steps.extra + kept,
+        // Until Health Connect has answered, the larger of the two: the afternoon's new steps are in one, a walk not yet matched in the other.
+        return next.copy(phone = if (final) kept + steps.extra else (steps.extra.keys + kept.keys).associateWith { d -> kept[d].orEmpty() + (Metric.STEPS to maxOf(kept.steps(d), steps.extra.steps(d))) },
+            band = next.band.mapValues { (d, v) -> if (d in moved) v - SLEEP_SET - NIGHT_SET else v },
             phoneAll = phoneAll + steps.total.mapValues { (d, m) -> if (final) m else mapOf(Metric.STEPS to maxOf(phoneAll.steps(d), m[Metric.STEPS] ?: 0.0)) })
     }
     /** The part of the day's steps that the band didn't count. */
@@ -63,7 +67,9 @@ data class Saved(
 
     /** Manual entries win, then the band itself, then Health Connect, then imported history. Live load and synced load may cover the same workout, so take the larger. */
     fun merged(): Days = (synced.keys + band.keys + manual.keys + live.keys + history.keys + phone.keys + phoneAll.keys + check.keys).associateWith { d ->
-        val s = (check[d].orEmpty() + history[d].orEmpty() + synced[d].orEmpty() + band[d].orEmpty()).toMutableMap()
+        // Awake, the pulse is higher and HRV lower than asleep. Once your usual comes from nights, a morning check would only look like strain.
+        val awake = check[d].orEmpty().filterKeys { m -> (1L..30L).count { n -> d.minusDays(n).let { x -> m in band[x].orEmpty() || m in synced[x].orEmpty() || m in history[x].orEmpty() } } < Scoring.MIN_BASELINE_DAYS }
+        val s = (awake + history[d].orEmpty() + synced[d].orEmpty() + band[d].orEmpty()).toMutableMap()
         // The band's HRV only stands in where NoiseFit's own value is missing.
         (history[d]?.get(Metric.HRV) ?: synced[d]?.get(Metric.HRV))?.let { s[Metric.HRV] = it }
         // Never mix one source's sleep total with another's stages.

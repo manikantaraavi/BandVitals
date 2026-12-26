@@ -51,9 +51,11 @@ class PhoneSteps(private val context: Context) {
 
     /** [timed] comes from Health Connect; the counter log fills days it doesn't cover and the time since its last record. [from] is the first day with band data loaded. */
     fun unworn(timed: List<StepSpan>, all: List<RepProtocol.Series>, from: LocalDate, readAt: Long, zone: ZoneId = ZoneId.systemDefault()): PhoneDays {
-        val covered = timed.map { day(it, zone) }.toSet()
+        val zones = zones(all)
+        // Health Connect can start in the middle of a day, when it was only just allowed: the hours before its first record are the log's.
+        val first = timed.groupBy { day(it, zones, zone) }.mapValues { (_, l) -> l.minOf { it.start } }
         val until = timed.maxOfOrNull { it.end } ?: 0L
-        val own = spans(samples()).flatMap { split(it, zone) }.filter { day(it, zone) !in covered || it.start >= until - SLACK }
+        val own = spans(samples()).flatMap { split(it, zoneAt(it.end, zones, zone)) }.filter { s -> first[day(s, zones, zone)].let { it == null || s.end <= it } || s.start >= until - SLACK }
         return unworn(timed + own, all, zone, readAt).let { r -> PhoneDays(r.extra.filterKeys { it > from }, r.total.filterKeys { it > from }) }
     }
     fun clear() { file.delete() }
@@ -63,18 +65,23 @@ class PhoneSteps(private val context: Context) {
         /** The phone is counted a moment before the band answers. */
         private const val SLACK = 120_000L
         /** A walk ending at midnight belongs to the day it happened on. */
-        private fun day(s: StepSpan, zone: ZoneId): LocalDate = Instant.ofEpochMilli((s.start + s.end) / 2).atZone(zone).toLocalDate()
-        /** The counter restarts with the phone. */
-        fun spans(samples: List<Pair<Long, Long>>) = samples.sortedBy { it.first }
+        private fun day(s: StepSpan, zones: Map<LocalDate, ZoneId>, zone: ZoneId): LocalDate = ((s.start + s.end) / 2).let { Instant.ofEpochMilli(it).atZone(zoneAt(it, zones, zone)).toLocalDate() }
+        /** The zone each day was recorded in. The band writes its own local time, so after a flight older walks must be compared in the old one. */
+        private fun zones(all: List<RepProtocol.Series>) = all.filter { it.metric == RepProtocol.M_HR || it.metric == RepProtocol.M_ACTIVITY }.mapNotNull { s -> s.zone?.let { s.date to it } }.toMap()
+        private fun zoneAt(ms: Long, zones: Map<LocalDate, ZoneId>, zone: ZoneId) = zones[Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()] ?: zone
+        /** The counter restarts with the phone. The samples come in the order they were written: one stamped later than the next was taken while the phone's clock was wrong. */
+        fun spans(samples: List<Pair<Long, Long>>) = samples.foldRight(mutableListOf<Pair<Long, Long>>()) { s, l -> if (l.isEmpty() || s.first <= l.last().first) l += s; l }.asReversed()
             .zipWithNext { (t0, n0), (t1, n1) -> StepSpan(t0, t1, if (n1 >= n0) n1 - n0 else n1) }
 
-        /** A long gap over midnight is shared by each day's part outside midnight to 6 am, when people rarely walk. */
+        /** A long gap over one or more midnights is shared by each day's part outside midnight to 6 am, when people rarely walk. */
         fun split(s: StepSpan, zone: ZoneId): List<StepSpan> {
-            val night = Instant.ofEpochMilli(s.end).atZone(zone).toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli()
-            if (s.start >= night || s.end - s.start < 3_600_000L) return listOf(s)
-            val before = (night - s.start).toDouble(); val after = (s.end - night - 6 * 3_600_000L).coerceAtLeast(0L)
-            val first = Math.round(s.steps * before / (before + after))
-            return listOf(StepSpan(s.start, night, first), StepSpan(night, s.end, s.steps - first))
+            fun date(ms: Long) = Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
+            val nights = generateSequence(date(s.start).plusDays(1)) { it.plusDays(1) }.takeWhile { it <= date(s.end) }.map { it.atStartOfDay(zone).toInstant().toEpochMilli() }.toList()
+            if (nights.isEmpty() || s.end - s.start < 3_600_000L) return listOf(s)
+            val edges = listOf(s.start) + nights + s.end
+            val awake = edges.zipWithNext { a, b -> b - a }.mapIndexed { i, ms -> (if (i == 0) ms else (ms - 6 * 3_600_000L).coerceAtLeast(0L)).toDouble() }
+            var sum = 0.0; var given = 0L
+            return awake.mapIndexed { i, w -> sum += w; val to = Math.round(s.steps * sum / awake.sum()); StepSpan(edges[i], edges[i + 1], to - given).also { given = to } }
         }
 
         /**
@@ -83,10 +90,12 @@ class PhoneSteps(private val context: Context) {
          */
         fun unworn(spans: List<StepSpan>, all: List<RepProtocol.Series>, zone: ZoneId, readAt: Long = Long.MAX_VALUE): PhoneDays {
             val extra = mutableMapOf<LocalDate, Double>(); val total = mutableMapOf<LocalDate, Double>()
+            val zones = zones(all)
             val left = RepProtocol.stepSlots(all) // each band step can be matched to a phone step only once
             for (s in spans.sortedBy { it.start }) {
                 if (s.steps <= 0 || s.end <= s.start) continue
-                val a = Instant.ofEpochMilli(s.start).atZone(zone).toLocalDateTime(); val b = Instant.ofEpochMilli(s.end).atZone(zone).toLocalDateTime(); val d = day(s, zone)
+                val z = zoneAt((s.start + s.end) / 2, zones, zone)
+                val a = Instant.ofEpochMilli(s.start).atZone(z).toLocalDateTime(); val b = Instant.ofEpochMilli(s.end).atZone(z).toLocalDateTime(); val d = day(s, zones, zone)
                 total.merge(d, s.steps.toDouble(), Double::plus); extra.merge(d, 0.0, Double::plus)
                 // No pulse record: only a period after the last band read is certain to be missing from the band's total.
                 // Steps taken before that read are already in the band's total. When in the period they fell isn't known,

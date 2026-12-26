@@ -19,6 +19,26 @@ import java.time.ZoneId
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class SafetyTest {
+    private fun fly(id: String) = java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone(id))
+    private fun <T> flying(work: () -> T): T { val was = java.util.TimeZone.getDefault(); try { return work() } finally { java.util.TimeZone.setDefault(was) } }
+    @Test fun healthConnectAllowedInTheAfternoonKeepsTheMorning() {
+        fun h(x: Int) = t.atTime(x, 0).atZone(z).toInstant().toEpochMilli()
+        File(c.filesDir, "phone_steps.csv").writeText("${h(8)},1000\n${h(12)},6000\n${h(15)},6200\n")
+        val p = PhoneSteps(c).unworn(listOf(StepSpan(h(15), h(16), 300)), emptyList(), t.minusDays(1), 0L)
+        assertEquals(5500.0, p.total.getValue(t).getValue(Metric.STEPS), 0.0)
+    }
+    @Test fun flyingEastDoesNotEndADayEarly() = flying {
+        val d = LocalDate.of(2026, 12, 20); val raw = RepRaw(c); fly("America/New_York"); raw.save(d, 2, replyBytes(d, 2, sub(3, ByteArray(2880) { 60 })))
+        File(dir, "${d}_2.bin").setLastModified(d.atTime(20, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()); assertFalse(raw.complete(d, 2))
+        fly("Asia/Kolkata"); assertFalse(raw.complete(d, 2)); File(dir, "${d}_2.bin").setLastModified(d.plusDays(2).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()); assertTrue(raw.complete(d, 2))
+    }
+    @Test fun aWrongPhoneClockDoesNotEndTheDay() { val raw = RepRaw(c); raw.save(t, 2, pulse(0..100, 60)); File(dir, "${t}_2.bin").setLastModified(System.currentTimeMillis() + 5 * 86_400_000L); assertFalse(raw.complete(t, 2)) }
+    @Test fun aNapAfterLandingIsInTheNewTime() = flying { val d = LocalDate.of(2026, 12, 20)
+        fun sec(h: Int, m: Int) = d.atTime(h, m).atZone(ZoneId.systemDefault()).toEpochSecond()
+        val raw = RepRaw(c); fly("Asia/Kolkata"); raw.save(d, 15, replyBytes(d, 15, int(2, 1) + int(3, sec(0, 0)) + int(4, sec(6, 30)) + int(5, 22000)))
+        fly("Europe/London"); raw.save(d, 16, replyBytes(d, 16, sub(2, sub(1, int(1, 1) + int(2, sec(15, 0)) + int(3, sec(16, 0)) + int(4, 3600)))))
+        val v = RepProtocol.daily(raw.load(d), null).getValue(d); assertEquals(0.0, v.getValue(Metric.BED), .01); assertEquals(1.0, v[Metric.NAP] ?: 0.0, .01)
+    }
     private val c = ApplicationProvider.getApplicationContext<Context>(); private val t = LocalDate.now(); private val z = ZoneId.systemDefault()
     private val dir get() = File(c.filesDir, "rep_raw")
     @Before fun clean() { c.filesDir.listFiles().orEmpty().forEach { it.deleteRecursively() } }
