@@ -42,7 +42,7 @@ class HealthSource(private val context: Context) {
         val zone = ZoneId.systemDefault()
         val first = today.minusDays(if (HISTORY in client.permissionController.getGrantedPermissions()) 89 else 29)
         // Start 12 h early so the first night's sleep isn't cut in half.
-        val range = TimeRangeFilter.between(first.atStartOfDay(zone).minusHours(12).toInstant(), Instant.now())
+        val start = first.atStartOfDay(zone).minusHours(12).toInstant(); val end = Instant.now()
         val granted = granted()
         val rows = mutableListOf<SourceRow>()
 
@@ -52,12 +52,13 @@ class HealthSource(private val context: Context) {
                 rows += SourceRow(name, 0, emptySet(), null, "permission not given"); return emptyList()
             }
             return try {
-                val all = mutableListOf<T>()
-                var token: String? = null
-                do {
-                    val r = client.readRecords(ReadRecordsRequest(type, range, pageSize = 5000, pageToken = token))
-                    all += r.records; token = r.pageToken
-                } while (!token.isNullOrEmpty())
+                val all = salvage(start, end) { a, b -> buildList {
+                    var token: String? = null
+                    do {
+                        val r = client.readRecords(ReadRecordsRequest(type, TimeRangeFilter.between(a, b), pageSize = 5000, pageToken = token))
+                        addAll(r.records); token = r.pageToken
+                    } while (!token.isNullOrEmpty())
+                } }.distinctBy { it.metadata.id.ifEmpty { it } }
                 rows += SourceRow(name, all.size, all.map { it.metadata.dataOrigin.packageName }.toSet(), all.maxOfOrNull(time))
                 all
             } catch (e: CancellationException) { throw e }
@@ -136,7 +137,8 @@ class HealthSource(private val context: Context) {
         }
 
         // Aggregation lets Health Connect remove phone/band double counting.
-        if (steps.isNotEmpty()) try {
+        // The totals don't need the single entries, so an unreadable one can't take them away.
+        if (HealthPermission.getReadPermission(StepsRecord::class) in granted) try {
             client.aggregateGroupByPeriod(AggregateGroupByPeriodRequest(
                 setOf(StepsRecord.COUNT_TOTAL),
                 TimeRangeFilter.between(first.atStartOfDay(), today.plusDays(1).atStartOfDay()), Period.ofDays(1),
@@ -171,4 +173,13 @@ internal fun <T> distinctSessions(all: List<T>, start: (T) -> Instant, end: (T) 
         if (kept.none { start(s) < end(it) && end(s) > start(it) }) kept += s
     }
     return kept
+}
+
+/**
+ * Reads a stretch of time. One damaged entry, such as steps that start and end at the same moment, makes Health Connect refuse the
+ * whole stretch, so it is halved until only the few minutes around that entry are left out. An entry across a cut comes twice.
+ */
+internal suspend fun <T> salvage(from: Instant, to: Instant, read: suspend (Instant, Instant) -> List<T>): List<T> = try { read(from, to) } catch (e: IllegalArgumentException) {
+    val half = java.time.Duration.between(from, to).dividedBy(2)
+    if (half < java.time.Duration.ofMinutes(5)) emptyList() else salvage(from, from + half, read) + salvage(from + half, to, read)
 }
