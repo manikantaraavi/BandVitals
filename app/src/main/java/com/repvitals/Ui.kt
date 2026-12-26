@@ -838,6 +838,7 @@ private fun BandScreen(vm: MainViewModel, p: Profile) {
         Note("If it isn't found, put it on its powered dock until the light flashes blue. Don't unpair it: that erases the band.", Muted)
     }
     BackupCard(vm)
+    UpdateCard(vm)
     Section("Past data", if (vm.saved.history.isEmpty()) null else "${vm.saved.history.size} days") {
         Note("Bring in earlier days from a BandVitals data file.")
         QuietButton("Import a file") { import.launch(arrayOf("application/json", "text/*", "application/octet-stream")) }

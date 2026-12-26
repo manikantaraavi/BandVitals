@@ -2,6 +2,8 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+// Every commit is a newer version, here and on GitHub, so an update always installs over the one before.
+val build = runCatching { providers.exec { commandLine("git", "rev-list", "--count", "HEAD"); isIgnoreExitValue = true }.standardOutput.asText.get().trim().toInt() }.getOrDefault(1)
 android {
     namespace = "com.repvitals"
     compileSdk { version = release(36) { minorApiLevel = 1 } }
@@ -9,8 +11,8 @@ android {
         applicationId = "com.repvitals"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = build
+        versionName = "1.1.$build"
     }
     buildTypes {
         release {

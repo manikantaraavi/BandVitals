@@ -1,17 +1,17 @@
-# Every push: tests and the three APKs, kept for two weeks under the run.
-# A tag such as v1.1: the same, and the APKs go into a draft release for you to check and publish.
+# Every push to main: the tests run, the three APKs are built, and if all is well they are published as a new release.
+# Pull requests are only tested and built.
 name: Build
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    paths-ignore: ['**.md', LICENSE]
   pull_request:
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -28,8 +28,14 @@ jobs:
   apks:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
+      # The version number counts the commits, so all of them are needed.
       - uses: actions/checkout@v7
+        with: { fetch-depth: 0 }
+      - id: version
+        run: echo "version=v1.1.$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@v6
         with: { distribution: temurin, java-version: 21 }
       - uses: gradle/actions/setup-gradle@v6
@@ -40,13 +46,19 @@ jobs:
         run: |
           mkdir -p ~/.android
           if [ -n "$KEY" ]; then echo "$KEY" | base64 -d > ~/.android/debug.keystore
-          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then echo "::error::Add the SIGNING_KEY secret before making a release"; exit 1
+          elif [ "$GITHUB_REF" = refs/heads/main ]; then echo "::error::Add the SIGNING_KEY secret before making a release"; exit 1
           else echo "::warning::No SIGNING_KEY secret: these APKs can't update an installed app"; fi
-      - run: ANDROID_HOME="$ANDROID_HOME" ./release.sh
+      - run: ./release.sh
+      - name: Signed with the key that installed apps know
+        if: github.ref == 'refs/heads/main'
+        run: |
+          for f in build/release/*.apk; do
+            "$JAVA_HOME/bin/java" -jar "$(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)/lib/apksigner.jar" verify --print-certs "$f" | grep -q "SHA-256 digest: ed470307c8ecd9e1699e6470083a8326fa518ad8eaeb3d7d2a17e8e07ef8792f" || { echo "::error::$f has the wrong signature"; exit 1; }
+          done
       - uses: actions/upload-artifact@v7
         with: { name: BandVitals, path: build/release, retention-days: 14 }
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: [test, apks]
     runs-on: ubuntu-latest
     permissions:
@@ -54,7 +66,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with: { name: BandVitals, path: files }
-      - run: gh release create "$GITHUB_REF_NAME" files/* --draft --generate-notes --title "BandVitals $GITHUB_REF_NAME"
+      - run: gh release create "$VERSION" files/* --target "$GITHUB_SHA" --latest --generate-notes --title "BandVitals $VERSION"
         env:
+          VERSION: ${{ needs.apks.outputs.version }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

@@ -68,6 +68,11 @@ class MoreTest {
         assertNull("three nights are no week", Story.of(days(3), p, t)); assertNull(Story.of(emptyMap(), p, t)); assertEquals(5, Story.of(days(5).mapValues { it.value - Metric.STEPS - Metric.RHR - Metric.HRV }, p, t)!!.size)
     }
 
+    @Test fun eachPhoneGetsItsOwnUpdate() {
+        assertEquals("https://github.com/manikantaraavi/BandVitals/releases/latest/download/BandVitals-arm64.apk", Update.link(listOf("arm64-v8a", "armeabi-v7a")))
+        assertEquals("BandVitals-older-32bit.apk", Update.file(listOf("armeabi-v7a", "armeabi"))); assertEquals("BandVitals-universal.apk", Update.file(listOf("x86_64", "x86"))); assertEquals("BandVitals-universal.apk", Update.file(emptyList()))
+    }
+
     // ---- Which model fits
     @Test fun everyPhoneGetsAnAnswer() {
         fun phone(ram: Int, wide: Boolean = true, low: Boolean = false) = Phone(ram, 50_000, wide, low, "x", "14")

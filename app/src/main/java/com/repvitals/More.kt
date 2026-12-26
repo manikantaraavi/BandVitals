@@ -233,3 +233,26 @@ internal fun AiCard(vm: MainViewModel) {
 private fun Suggest(m: Model, head: String?) { if (head != null) Text(head, style = body(15, Muted, 500))
     Line(m.title, if (m.mb >= 1000) "${(m.mb / 1000.0).f(1)} GB" else "${m.mb} MB", m.about); Note("File: ${m.file}", Muted) }
 private fun open(c: android.content.Context, m: Model, vm: MainViewModel) { runCatching { c.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(m.url))) }.onFailure { vm.message = "No browser found. The address is ${m.url}" } }
+
+// ---- Updates -------------------------------------------------------------------------------
+
+/** The newest release on GitHub. The browser fetches it, so this app still needs no internet access. */
+internal object Update {
+    const val PAGE = "https://github.com/manikantaraavi/BandVitals/releases/latest"
+    fun file(abis: List<String>) = when { "arm64-v8a" in abis -> "BandVitals-arm64.apk"; "armeabi-v7a" in abis && "x86_64" !in abis && "x86" !in abis -> "BandVitals-older-32bit.apk"; else -> "BandVitals-universal.apk" }
+    fun link(abis: List<String>) = "$PAGE/download/${file(abis)}"
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun UpdateCard(vm: MainViewModel) {
+    val c = LocalContext.current; val abis = remember { android.os.Build.SUPPORTED_ABIS.toList() }
+    val version = remember { runCatching { c.packageManager.getPackageInfo(c.packageName, 0).versionName }.getOrNull() }
+    fun go(url: String) { runCatching { c.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.onFailure { vm.message = "No browser found. The address is $url" } }
+    Section("Update") {
+        version?.let { Line("Your version", it) }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            MainButton("Download the newest") { go(Update.link(abis)) }; QuietButton("See what's new") { go(Update.PAGE) } }
+        Note("Your browser gets the file from GitHub. Open it when it's done and Android updates the app. Your data stays.", Muted)
+    }
+}

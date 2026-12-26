@@ -18,6 +18,10 @@ Get one file from **Releases**:
 
 It needs Android 8 or newer. Android asks you to allow installs from your browser or file app the first time.
 
+## Updates
+
+In the app, open **Band > Update** and tap **Download the newest**. Your browser fetches the file and Android installs it over the old version, keeping your data. Every change to the code that passes the tests becomes a new release.
+
 ## AI notes
 
 The daily note is written by fixed rules on every phone. On phones with Gemini Nano, that model rewrites it. On other 64-bit phones, **Band > AI on this phone** shows which model fits the phone's memory. You download the file with your browser and pick it in the app. It runs only on the phone.
@@ -31,3 +35,7 @@ You need JDK 21 and the Android SDK.
 ```
 
 `./release.sh` builds the three files with their checksums into `build/release`.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). The fonts Figtree and Instrument Sans are under the SIL Open Font License.
