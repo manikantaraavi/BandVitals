@@ -172,6 +172,11 @@ object RepProtocol {
     /** Today's step total from a live report. */
     fun decodeLiveSteps(m: ByteArray): Int? = parse(m)?.msg(12)?.msg(4)?.let { (it.num(1) ?: 0).toInt() }?.takeIf { it in 0..200000 }
 
+    /** The last slot has a value, so the band was done with that day. */
+    fun ended(s: Series) = (s.body.bytes(3) ?: s.body.bytes(2))?.lastOrNull()?.let { it.toInt() != -1 } ?: true
+    /** There is a record inside, readable or not. */
+    fun holds(m: ByteArray) = parse(m)?.bytes(9)?.isNotEmpty() == true
+
     /** How much a reply holds, so a cleared one never replaces a fuller saved copy. */
     fun richness(s: Series): Int = when (s.metric) {
         M_SLEEP -> if ((s.body.num(2) ?: 0) == 0L) 0 else 1
@@ -187,9 +192,9 @@ object RepProtocol {
      */
     fun mergeSlots(old: ByteArray, new: ByteArray): ByteArray? {
         val a = decodeSeries(old) ?: return null; val b = decodeSeries(new) ?: return null
-        if (a.date != b.date || a.metric != b.metric || b.metric !in SLOTTED) return null
+        if (a.date != b.date || a.metric != b.metric || (b.metric !in SLOTTED && b.metric != M_ACTIVITY)) return null
         val x = a.body.bytes(3) ?: a.body.bytes(2) ?: return null; val y = b.body.bytes(3) ?: b.body.bytes(2) ?: return null
-        val w = if (b.metric == M_TEMP) 2 else 1
+        val w = if (b.metric == M_TEMP || b.metric == M_ACTIVITY) 2 else 1
         if (x.size != y.size || y.size < 24) return null
         fun empty(v: ByteArray, i: Int) = (0 until w).all { v[i + it].toInt() == 0 } || (0 until w).all { v[i + it].toInt() and 0xff == 0xff }
         val m = y.copyOf()
@@ -206,11 +211,13 @@ object RepProtocol {
 
     fun steps(s: Series): Int {
         val sum = s.body.bytes(3)?.let { b -> (0 until b.size / 2).sumOf { val v = ((b[2 * it].toInt() and 0xff) shl 8) or (b[2 * it + 1].toInt() and 0xff); if (v == 0xffff) 0 else v } }
-        return s.body.num(9)?.toInt()?.takeIf { it > 0 } ?: sum ?: 0
+        return maxOf(s.body.num(9)?.toInt() ?: 0, sum ?: 0) // more by the hour: the band's count started again that day, and both parts are here
     }
 
     // ---- Turning replies into daily readings ---------------------------------------------
     /** Slot values with their local time; 0 and all-ones mean "no reading". */
+    /** The day's pulse as 288 averages of five minutes. */
+    fun bins(s: Series): List<Double?> { val b = slots(s).filter { it.second in 25..240 }.groupBy({ (it.first.hour * 60 + it.first.minute) / 5 }, { it.second }); return List(288) { b[it]?.average() } }
     fun slots(s: Series, width: Int = 1): List<Pair<LocalDateTime, Int>> {
         val b = s.body.bytes(3) ?: s.body.bytes(2) ?: return emptyList()
         val n = b.size / width
@@ -260,7 +267,7 @@ object RepProtocol {
         val start = t(3) ?: return null
         val end = t(4) ?: return null
         fun h(n: Int) = (f.num(n) ?: 0) / 3600.0
-        val span = java.time.Duration.between(start, end).seconds / 3600.0
+        val span = h(4) - h(3) // real time, also in the night the clocks change
         val awake = h(10); val light = h(11); val deep = h(12); val rem = h(13)
         val staged = light + deep + rem
         val asleep = if (staged > 0) staged else h(5)
@@ -283,7 +290,7 @@ object RepProtocol {
         val n = parse(f.b!!) ?: return@mapNotNull null
         fun t(i: Int) = n.num(i)?.takeIf { it in MOMENTS }?.let { java.time.Instant.ofEpochSecond(it).atZone(zone).toLocalDateTime() }
         val a = t(2) ?: return@mapNotNull null; val b = t(3) ?: return@mapNotNull null
-        val span = java.time.Duration.between(a, b).seconds / 3600.0
+        val span = ((n.num(3) ?: 0L) - (n.num(2) ?: 0L)) / 3600.0
         // Under 15 minutes asleep isn't a nap. Without the time slept, the whole stretch counts.
         val slept = ((n.num(4) ?: 0) / 3600.0).takeIf { it > 0 && it <= span * 1.05 } ?: span
         if (span > 8 || slept < .25) null else Nap(a, b, slept, true)
@@ -322,6 +329,8 @@ object RepProtocol {
         fun dark(t: LocalDateTime) = t.hour >= 20 || t.hour < 8
         return java.time.Duration.between(end, start).toMinutes() in 0..(if (dark(end) && dark(start)) 120 else 45)
     }
+    /** Nodding off in front of the TV isn't the start of the night: under an hour, begun before 9 pm, then up for 45 minutes or more. */
+    fun doze(start: LocalDateTime, end: LocalDateTime, next: LocalDateTime) = start.hour in 9..20 && java.time.Duration.between(start, end).toMinutes() < 60 && java.time.Duration.between(end, next).toMinutes() >= 45
     /** A short sleep that starts between 9 am and 9 pm is a nap, even if the night itself is missing. */
     fun onlyNap(start: LocalDateTime, hours: Double) = hours < 3 && start.hour in 9..20
     /** The day a night belongs to: the one you wake up on, also when you have only slept until just before midnight so far. */
@@ -341,7 +350,7 @@ object RepProtocol {
         // The same sleep can be held twice, once from a sync in the middle of it. The longest one counts.
         all.filter { it.metric == M_SLEEP }.mapNotNull { s -> decodeSleep(s, s.zone ?: zone)?.let { Part(it.start, it.end, it.values, s) } }.sortedByDescending { it.hours }.forEach(::add)
         all.filter { it.metric == M_NAP }.flatMap { decodeNaps(it, it.zone ?: zone) }.sortedByDescending { it.hours }.forEach { add(Part(it.start, it.end, mapOf(Metric.SLEEP to it.hours), null)) }
-        val chains = parts.sortedBy { it.start }.fold(mutableListOf<MutableList<Part>>()) { l, p -> if (l.isNotEmpty() && joins(l.last().last().end, p.start)) l.last() += p else l += mutableListOf(p); l }
+        val chains = parts.sortedBy { it.start }.fold(mutableListOf<MutableList<Part>>()) { l, p -> if (l.isNotEmpty() && joins(l.last().last().end, p.start) && !(l.last().size == 1 && doze(l.last().last().start, l.last().last().end, p.start))) l.last() += p else l += mutableListOf(p); l }
         val nights = mutableMapOf<LocalDate, MutableList<Part>>()
         chains.filter { c -> c.any { it.record != null } && !onlyNap(c.first().start, c.sumOf { it.hours }) }.groupBy { nightDay(it.first().start, it.last().end) }
             .forEach { (d, l) -> nights[d] = l.maxBy { c -> c.sumOf { it.hours } } }
@@ -359,7 +368,7 @@ object RepProtocol {
                     (parts.map { it.end }.filter { it > w.start && it <= mid }.maxOrNull() ?: w.start) to (parts.map { it.start }.filter { it < w.end && it >= mid }.minOrNull() ?: w.end) }
             fun part(r: Pair<LocalDateTime, LocalDateTime>) = Part(r.first, r.second, mapOf(Metric.SLEEP to java.time.Duration.between(r.first, r.second).toMinutes() / 60.0), null)
             while (true) { val r = free.firstOrNull { it.first >= n.last().end && joins(n.last().end, it.first) } ?: break; n.add(part(r)) }
-            while (true) { val r = free.lastOrNull { it.second <= n.first().start && joins(it.second, n.first().start) } ?: break; n.add(0, part(r)) }
+            while (true) { val r = free.lastOrNull { it.second <= n.first().start && joins(it.second, n.first().start) && !doze(it.first, it.second, n.first().start) } ?: break; n.add(0, part(r)) }
         }
         return nights to parts.filter { it !in used }.map { Nap(it.start, it.end, it.hours, true) }
     }
@@ -371,7 +380,7 @@ object RepProtocol {
     data class Sport(val start: LocalDateTime, val minutes: Int, val run: Boolean, val walk: Boolean, val steps: Int, val kcal: Int)
     fun sports(all: List<Series>, zone: ZoneId = ZoneId.systemDefault()): List<Sport> = all.filter { it.metric == M_SPORT }.flatMap { s -> s.body.msg(2).orEmpty().filter { it.n == 1 && it.b != null }.mapNotNull { f ->
         val n = parse(f.b!!) ?: return@mapNotNull null; val a = n.num(3)?.takeIf { it in MOMENTS } ?: return@mapNotNull null; val len = n.num(4)?.takeIf { it in 60..86_400 } ?: return@mapNotNull null
-        Sport(java.time.Instant.ofEpochSecond(a).atZone(zone).toLocalDateTime(), (len / 60).toInt(), n.num(1) == 2L, n.num(1) == 1L, (n.num(5) ?: 0).toInt(), (n.num(6) ?: 0).toInt()) } }.sortedByDescending { it.minutes }
+        Sport(java.time.Instant.ofEpochSecond(a).atZone(s.zone ?: zone).toLocalDateTime(), (len / 60).toInt(), n.num(1) == 2L, n.num(1) == 1L, (n.num(5) ?: 0).toInt(), (n.num(6) ?: 0).toInt()) } }.sortedByDescending { it.minutes }
         .fold(mutableListOf<Sport>()) { l, x -> if (l.none { it.start < x.start.plusMinutes(x.minutes.toLong()) && x.start < it.start.plusMinutes(it.minutes.toLong()) }) l += x; l }.sortedBy { it.start }
 
     /** The band's own day total of metres walked and calories burned. */
@@ -424,7 +433,7 @@ object RepProtocol {
     }
 
     /** Decodes everything held for a set of days. Heart rate from the evening before counts towards a night. */
-    fun daily(all: List<Series>, profile: Profile?, zone: ZoneId = ZoneId.systemDefault(), found: MutableList<Nap>? = null, skip: List<DayLog.Span> = emptyList(), oxygen: MutableMap<LocalDate, Oxygen>? = null): Days {
+    fun daily(all: List<Series>, profile: Profile?, zone: ZoneId = ZoneId.systemDefault(), found: MutableList<Nap>? = null, skip: List<DayLog.Span> = emptyList(), known: Days = emptyMap(), oxygen: MutableMap<LocalDate, Oxygen>? = null): Days {
         val out = mutableMapOf<LocalDate, MutableMap<Metric, Double>>()
         fun put(d: LocalDate, m: Metric, v: Double) { out.getOrPut(d) { mutableMapOf() }[m] = v }
         fun of(m: Int) = all.filter { it.metric == m }
@@ -451,6 +460,7 @@ object RepProtocol {
             val s = free.filter { it.first >= d.atStartOfDay().minusHours(5) && it.first < d.atTime(12, 0) }.toMutableList()
             // Someone who sleeps by day: follow the same sleep past noon.
             if (s.isNotEmpty()) for (b in free) if (b.first > s.last().first && b.first < d.atTime(20, 0)) { if (java.time.Duration.between(s.last().first, b.first).toMinutes() <= 30) s += b else break }
+            runs(s.map { it.first }, 15).let { r -> if (r.size > 1 && doze(r[0].first, r[0].second, r[1].first)) s.removeAll { it.first < r[0].second } }
             if (s.size >= 24) {
                 nights[d] = s.first().first to s.last().first
                 val slot = s.zipWithNext { a, b -> java.time.Duration.between(a.first, b.first).seconds }.min()
@@ -463,17 +473,22 @@ object RepProtocol {
                     var bed = if (one) solid.first().first else from; var wake = if (one) solid.last().second else to; var more = 0.0
                     // The band may have listed the last part of the night as a nap.
                     for (n in naps.sortedBy { it.start }) if (n.start >= wake && joins(wake, n.start)) { wake = n.end; more += n.hours; naps -= n }
-                    for (n in naps.sortedByDescending { it.start }) if (n.end <= bed && joins(n.end, bed)) { bed = n.start; more += n.hours; naps -= n }
+                    for (n in naps.sortedByDescending { it.start }) if (n.end <= bed && joins(n.end, bed) && !doze(n.start, n.end, bed)) { bed = n.start; more += n.hours; naps -= n }
                     nights[d] = bed to wake; put(d, Metric.SLEEP, asleep + more); put(d, Metric.BED, hour(d, bed)); put(d, Metric.WAKE, hour(d, wake))
                 }
             }
         }
+        // Breathing recorded well after waking marks a nap the band kept no record for. It can miss part of one, so the pulse fills in the rest.
+        all.asSequence().map { it.date }.distinct().sorted().toList().forEach { d -> val w = nights[d]
+            val from = w?.second?.plusMinutes(60) ?: d.atTime(9, 0)
+            val seen = wholeNaps(runs(breath.map { it.first }.filter { it >= from.minusHours(if (w == null) 1 else 0) && it < d.atTime(21, 0) }, 10), hr).filter { n -> n.start >= from && n.hours >= 1 / 3.0 && naps.none { it.meets(n) } }
+            // No night at all, but hours of sleep by day: that was the day's sleep.
+            val main = if (w == null) seen.filter { it.hours >= 3 && it.start.hour < NAP_CUT }.maxByOrNull { it.hours } else null
+            if (main != null) { nights[d] = main.start to main.end; put(d, Metric.SLEEP, main.hours); put(d, Metric.BED, hour(d, main.start)); put(d, Metric.WAKE, hour(d, main.end)) }
+            // In the evening it could be the start of the coming night, so it waits until that night is known to be apart.
+            seen.filter { n -> n !== main && (n.start.hour < NAP_CUT || nights[d.plusDays(1)]?.first?.let { n.end <= it && (!joins(n.end, it) || doze(n.start, n.end, it)) } == true) }.forEach { naps += it }
+        }
         nights.forEach { (d, w) ->
-            // Breathing recorded well after waking marks a nap the band kept no record for. It can miss part of one, so the pulse fills in the rest.
-            val runs = mutableListOf<MutableList<LocalDateTime>>()
-            breath.map { it.first }.filter { it >= w.second.plusMinutes(60) && it < d.atTime(21, 0) }.forEach { t -> if (runs.isNotEmpty() && java.time.Duration.between(runs.last().last(), t).toMinutes() <= 15) runs.last() += t else runs += mutableListOf(t) }
-            wholeNaps(runs.map { it.first() to it.last().plusMinutes(5) }, hr)
-                .filter { n -> n.start.hour < NAP_CUT && n.hours >= 1 / 3.0 && naps.none { it.meets(n) } }.forEach { naps += it }
             fun <T> night(l: List<Pair<LocalDateTime, T>>) = l.filter { it.first >= w.first && it.first <= w.second }.map { it.second }
             night(hr).let { if (it.size >= 120) put(d, Metric.RHR, percentile(it.map { x -> x.toDouble() }, .10)) }
             night(breath).let { if (it.size >= 6) put(d, Metric.RESP, it.average()) }
@@ -486,9 +501,10 @@ object RepProtocol {
             // Zero usually means the band was cleared, and would drag averages down.
             steps(s).takeIf { it in 1..200000 }?.let { put(s.date, Metric.STEPS, it.toDouble()) }
         }
+        val rests = if (profile == null) out else Insights.rests(out, known)
         if (profile != null) hr.groupBy { it.first.toLocalDate() }.forEach { (d, s) ->
             if (Scoring.enough(s.map { it.first.atZone(zone).toInstant().toEpochMilli() }, d)) put(d, Metric.TRIMP, Scoring.trimp(s.map { x -> x.first.atZone(zone).toInstant().toEpochMilli() to if (skip.any { x.first >= it.from && x.first < it.to }) 0.0 else x.second.toDouble() }, // no workout: counts like rest
-                Insights.restFor(out, d), profile.maxHr(d), profile.male, capMin = 2.0))
+                Insights.restFor(rests, d), profile.maxHr(d), profile.male, capMin = 2.0))
         }
         return out
     }

@@ -14,6 +14,31 @@ internal fun replyBytes(d: LocalDate, m: Int, body: ByteArray) = int(1, 113) + s
 internal fun reply(d: LocalDate, m: Int, body: ByteArray) = RepProtocol.decodeSeries(replyBytes(d, m, body))!!
 
 class RepProtocolTest {
+    private fun st(n: Double) = mapOf(day to mapOf(Metric.STEPS to n))
+    private fun ms(d: LocalDate, h: Int, m: Int = 0) = d.atTime(h, m).atZone(zone).toInstant().toEpochMilli()
+    @Test fun losingPhoneAccessNeverAddsTheWalkAgain() {
+        val none = PhoneDays(emptyMap(), emptyMap()); val two = Saved().with(st(3000.0), none, true).with(emptyMap(), PhoneDays(st(2000.0), st(2000.0)), true)
+        assertEquals(5000.0, two.with(st(5000.0), none, true).merged()[day]!![Metric.STEPS]!!, 0.0)
+    }
+    @Test fun theEveningNoteKnowsTheAfternoon() {
+        val noon = Saved().with(st(4000.0), PhoneDays(st(100.0), st(100.0)), true)
+        assertEquals(10100.0, noon.with(emptyMap(), PhoneDays(st(6100.0), st(6100.0)), false).merged()[day]!![Metric.STEPS]!!, 0.0)
+    }
+    @Test fun aLongWeekendIsSharedByItsDays() {
+        val a = LocalDate.of(2026, 12, 20); val l = PhoneSteps.split(StepSpan(ms(a, 10), ms(a.plusDays(3), 9), 18000), zone)
+        fun d(x: Long) = java.time.Instant.ofEpochMilli(x).atZone(zone).toLocalDate()
+        assertEquals(18000L, l.sumOf { it.steps }); assertEquals(4, l.size); assertTrue(l.all { d(it.start) == d(it.end - 1) && it.steps > 0 })
+    }
+    @Test fun aClockSetAheadInventsNoSteps() = assertEquals(300L, PhoneSteps.spans(listOf(ms(day, 10) to 1000L, ms(day.plusDays(1), 10) to 1200L, ms(day, 12) to 1300L)).sumOf { it.steps })
+    @Test fun aFlightNeverCountsAnOldWalkAgain() {
+        val next = day.plusDays(1); val steps = ByteArray(192).also { for (i in listOf(48, 50)) { it[i] = 5; it[i + 1] = 0xDC.toByte() } } // 1500 at 6:00 and at 6:15
+        val all = listOf(reply(day, 2, sub(3, ByteArray(1440) { if (it in 1140 until 1260) 0 else 70 })), reply(next, 2, sub(3, ByteArray(1440) { 70 })), reply(next, 0, sub(3, steps))).onEach { it.zone = zone }
+        for (z in listOf(zone, ZoneId.of("America/New_York"))) assertEquals(0.0, PhoneSteps.unworn(listOf(StepSpan(ms(next, 6), ms(next, 6, 30), 3000)), all, z).extra.values.sumOf { it[Metric.STEPS] ?: 0.0 }, 0.0)
+    }
+    @Test fun aWalkKeepsItsTimeAfterAFlight() {
+        val s = reply(day, 20, sub(2, sub(1, int(1, 1) + int(3, ms(day, 18) / 1000) + int(4, 1800)))).also { it.zone = zone }
+        assertEquals(day.atTime(18, 0), RepProtocol.sports(listOf(s), ZoneId.of("America/New_York")).single().start)
+    }
     private val day = LocalDate.of(2026, 12, 23)
     private val zone = ZoneId.of("Asia/Kolkata")
     private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }

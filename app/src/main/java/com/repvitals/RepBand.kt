@@ -24,13 +24,18 @@ class RepBusy(message: String, val wait: Long = 3_000) : RepException(message)
 class RepRaw(context: Context) {
     private val dir = File(context.filesDir, "rep_raw")
     /** Saved after that day ended, so there is nothing more to read. */
-    fun complete(d: LocalDate, metric: Int) = File(dir, "${d}_$metric.bin").let { it.exists() && java.time.Instant.ofEpochMilli(it.lastModified()).atZone(java.time.ZoneId.systemDefault()).toLocalDate() > d }
+    fun complete(d: LocalDate, metric: Int) = File(dir, "${d}_$metric.bin").let { it.exists() && it.lastModified() <= System.currentTimeMillis() && java.time.Instant.ofEpochMilli(it.lastModified()).atZone(zone(d) ?: java.time.ZoneId.systemDefault()).toLocalDate() > d &&
+        // An empty file after a power cut, or a day the band hadn't finished writing, is read again.
+        runCatching { RepProtocol.decodeSeries(it.readBytes()) }.getOrNull()?.let { s -> metric !in RepProtocol.SLOTTED || RepProtocol.ended(s) } == true }
+    /** Where the phone was when this day, or this kind of record, was first read. */
+    private fun zone(d: LocalDate, metric: Int? = null): java.time.ZoneId? = listOfNotNull(metric?.let { "${d}_$it.zone" }, "$d.zone").firstNotNullOfOrNull { n -> File(dir, n).takeIf { it.exists() }?.let { f -> runCatching { java.time.ZoneId.of(f.readText()) }.getOrNull() } }
     enum class Saved { NEW, SAME, MERGED, KEPT_OLD, UNREADABLE }
     /** Adds a reply without ever losing what an earlier one held. */
     fun save(d: LocalDate, metric: Int, m: ByteArray): Saved {
         dir.mkdirs()
-        // Sleep is stored as moments in time: the zone it was read in keeps past nights right after a flight.
-        if (metric == RepProtocol.M_SLEEP || metric == RepProtocol.M_NAP || metric == RepProtocol.M_SPORT) File(dir, "$d.zone").let { if (!it.exists()) it.writeText(java.time.ZoneId.systemDefault().id) }
+        // Sleep is stored as moments in time: the zone it was read in keeps past nights right after a flight. A nap after landing has its own.
+        val here = java.time.ZoneId.systemDefault(); File(dir, "$d.zone").let { if (!it.exists()) it.writeText(here.id) }
+        if (metric in MOMENTS) File(dir, "${d}_$metric.zone").let { if (!it.exists()) it.writeText(((if (File(dir, "${d}_$metric.bin").exists()) zone(d) else null) ?: here).id) }
         val file = File(dir, "${d}_$metric.bin"); val z = java.time.ZoneId.systemDefault()
         val new = runCatching { RepProtocol.decodeSeries(m) }.getOrNull() ?: return Saved.UNREADABLE
         val before = file.takeIf { it.exists() }?.readBytes(); val old = before?.let { runCatching { RepProtocol.decodeSeries(it) }.getOrNull() }
@@ -45,7 +50,7 @@ class RepRaw(context: Context) {
                     if (now.none { missing(it, was) }) return if (now.size == was.size) Saved.SAME else Saved.KEPT_OLD
                     was.firstOrNull { missing(it, now) }?.let { aside(it.first); how = Saved.MERGED }
                 }
-                in RepProtocol.SLOTTED -> {
+                in RepProtocol.SLOTTED, RepProtocol.M_ACTIVITY -> {
                     val both = RepProtocol.mergeSlots(before, m)
                     if (both == null) { if (RepProtocol.richness(new) < RepProtocol.richness(old)) return Saved.KEPT_OLD }
                     else {
@@ -60,6 +65,7 @@ class RepRaw(context: Context) {
                     // If the band swapped the night for a nap or for another part of the night, keep both.
                     if (metric == RepProtocol.M_SLEEP) { val a = RepProtocol.decodeSleep(old, z); val b = RepProtocol.decodeSleep(new, z)
                         // A sync in the middle of the night can also bring a part that overlaps: only a record that covers the old one may replace it.
+                        if (a != null && b == null) return Saved.KEPT_OLD // a doze, or a record without its end
                         if (a != null && b != null && (b.start > a.start || b.end < a.end)) { file.copyTo(File(dir, "${d}_${metric}_${(a.start.toString() + a.end).filter(Char::isDigit)}.bin"), overwrite = true); how = Saved.MERGED } }
                 }
             }
@@ -72,7 +78,7 @@ class RepRaw(context: Context) {
         .filter { f -> f.name.endsWith(".bin") && runCatching { LocalDate.parse(f.name.take(10)) >= from }.getOrDefault(false) }
         // One damaged file must not hide the rest.
         .flatMap { f -> runCatching { RepProtocol.decodeAll(f.readBytes()) }.getOrDefault(emptyList()) }
-        .onEach { s -> if (s.metric == RepProtocol.M_SLEEP || s.metric == RepProtocol.M_NAP || s.metric == RepProtocol.M_SPORT) s.zone = runCatching { java.time.ZoneId.of(File(dir, "${s.date}.zone").readText()) }.getOrNull() }
+        .also { l -> l.groupBy { it.date to it.metric }.forEach { (k, same) -> val z = zone(k.first, k.second.takeIf { it in MOMENTS }); same.forEach { it.zone = z } } }
     /** Every battery reading ever kept, for changes over months. */
     fun allBattery(): List<Pair<java.time.LocalDateTime, Int>> { val now = java.time.LocalDateTime.now(); return dir.listFiles().orEmpty().filter { it.name.endsWith("_${RepProtocol.M_BATTERY}.bin") }
         .flatMap { f -> runCatching { RepProtocol.decodeAll(f.readBytes()) }.getOrDefault(emptyList()) }.flatMap { RepProtocol.slots(it) }.filter { it.second in 1..100 && it.first <= now } }
@@ -92,6 +98,7 @@ class RepRaw(context: Context) {
     fun batteryLog(): List<Pair<Long, RepProtocol.Battery>> = File(dir, "battery.txt").takeIf { it.exists() }?.readLines().orEmpty().mapNotNull { l ->
         l.split(",").mapNotNull { it.toLongOrNull() }.takeIf { it.size == 3 }?.let { it[0] to RepProtocol.Battery(it[1].toInt(), it[2].toInt()) } }
     fun clear() { dir.deleteRecursively() }
+    private companion object { val MOMENTS = setOf(RepProtocol.M_SLEEP, RepProtocol.M_NAP, RepProtocol.M_SPORT) }
 }
 
 data class RepReport(val info: RepProtocol.Info?, val stored: Map<LocalDate, List<Int>>, val received: Map<LocalDate, List<Int>>, val clockUnset: Boolean, val address: String, val stepsToday: Int?)
@@ -120,9 +127,9 @@ class RepBand(private val context: Context) {
         if (a == null || !lowEnergyReady(context)) throw RepException("Turn Bluetooth on first")
         // While NoiseFit holds the link the band doesn't advertise, but Android still lists it here.
         val held = runCatching { manager.getConnectedDevices(BluetoothProfile.GATT) }.getOrDefault(emptyList())
-        held.firstOrNull { it.address == address || it.name?.let(NAME::containsMatchIn) == true }?.let { return it }
+        held.firstOrNull { if (address != null) it.address == address else it.name?.let(NAME::containsMatchIn) == true }?.let { return it }
         // NoiseFit connects by address, so Android may not know the band's name: check for its service instead.
-        for (d in held) if (d.name == null && isRep(d)) return d
+        if (address == null) for (d in held) if (d.name == null && isRep(d)) return d
         // With the switch off Android lists no links and hides names, so go straight to the band we know.
         if (!a.isEnabled && address != null) return a.getRemoteDevice(address)
         // In the background Android blocks open searches, so go straight to the known band.
@@ -133,7 +140,7 @@ class RepBand(private val context: Context) {
         val cb = object : ScanCallback() {
             override fun onScanResult(t: Int, r: ScanResult) {
                 val name = r.scanRecord?.deviceName ?: r.device.name
-                if (r.device.address == address || (name != null && NAME.containsMatchIn(name))) hit.value = r.device
+                if (if (address != null) r.device.address == address else name != null && NAME.containsMatchIn(name)) hit.value = r.device
             }
             override fun onScanFailed(code: Int) { failed.value = code }
         }
@@ -298,8 +305,8 @@ class RepBand(private val context: Context) {
     suspend fun sync(address: String?, raw: RepRaw, search: Boolean = true, all: Boolean = true, progress: (Float) -> Unit = {}, known: (String) -> Unit = {}, step: (String) -> Unit): RepReport { val c = Counts(); val began = System.currentTimeMillis(); var why = RepLog.Why.STOPPED
     RepLog.add(context, RepLog.What.READ, "tapped" to all, "background" to !search)
     try { return session(address, step, search, listen = !all) { found ->
-        val info = ask(RepProtocol.info(), RepProtocol.INFO)?.let { RepProtocol.decodeInfo(it) }
-            ?: throw RepException("Connected, but the band didn't identify itself. Force-stop NoiseFit and try again.")
+        // Its name and version are only shown, so an answer in a new shape doesn't stop the reading.
+        val info = (ask(RepProtocol.info(), RepProtocol.INFO) ?: throw RepException("Connected, but the band didn't identify itself. Force-stop NoiseFit and try again.")).let { RepProtocol.decodeInfo(it) }
         known(found)
         // Nice to have: a band that doesn't answer this must still be read.
         try { ask(RepProtocol.battery(), RepProtocol.BATTERY)?.let { RepProtocol.decodeBattery(it) }?.let(raw::saveBattery) } catch (e: RepException) { }
@@ -310,7 +317,7 @@ class RepBand(private val context: Context) {
         val clockUnset = listed.isNotEmpty() && listed.all { it.first.year < 2020 }
         // An afternoon nap can be filed under tomorrow, as NoiseFit does, so tomorrow's sleep is asked for too.
         val next = today.plusDays(1)
-        val days = (listed.map { it.first }.filter { it in today.minusDays(60)..today } + today + next).distinct().sortedDescending()
+        val days = (listed.map { it.first }.filter { it in today.minusDays(60)..today } + today + next + if (listed.isEmpty()) listOf(today.minusDays(1)) else emptyList()).distinct().sortedDescending()
         val received = mutableMapOf<LocalDate, MutableList<Int>>()
         // Everything to ask for, worked out first so the progress shown is real.
         val plan = if (clockUnset) emptyList() else days.flatMap { day -> RepProtocol.WANTED.filter { metric ->
@@ -318,17 +325,20 @@ class RepBand(private val context: Context) {
                 (metric in RepProtocol.UNLISTED || listed.isEmpty() || (day to metric) in listed) && (all || !raw.complete(day, metric)) }.map { day to it } }
         val parts = plan.size + if (clockUnset || !all) 0 else 2 // today's steps take about as long as two records
         step("Reading your band…"); progress(0f)
-        var failed = 0; c.asked = plan.size
+        var failed = 0; var late = false; c.asked = plan.size
         for ((i, p) in plan.withIndex()) {
             val (day, metric) = p; progress(i / parts.toFloat())
+            if (c.silent >= 4 && c.got + c.empty + c.unreadable == 0) throw RepException("The band connected but isn't answering. Force-stop NoiseFit and try again.")
             // One record that won't come doesn't cost the others; three in a row mean the band is gone.
             try {
-                val m = ask(RepProtocol.series(day, metric), RepProtocol.SERIES) { r ->
+                suspend fun get() = ask(RepProtocol.series(day, metric), RepProtocol.SERIES) { r ->
                     RepProtocol.decodeSeries(r).let { it == null || (it.metric == metric && it.date == day) }
                 }
+                // An empty answer names no record: right after a silence it may belong to the one before.
+                var m = get(); if (late && m != null && RepProtocol.decodeSeries(m) == null) m = get(); late = m == null
                 failed = 0
                 if (m == null) { c.silent++; RepLog.add(context, RepLog.What.SILENT, "record" to metric); continue }
-                if (RepProtocol.decodeSeries(m) == null) { c.empty++; continue } // status-only reply: nothing stored
+                if (RepProtocol.decodeSeries(m) == null) { if (RepProtocol.holds(m)) c.unreadable++ else c.empty++; continue } // status-only reply: nothing stored
                 when (raw.save(day, metric, m)) { RepRaw.Saved.MERGED -> c.merged++; RepRaw.Saved.KEPT_OLD -> c.kept++; RepRaw.Saved.UNREADABLE -> c.unreadable++; else -> Unit }
                 c.got++
                 received.getOrPut(day) { mutableListOf() } += metric
@@ -337,6 +347,7 @@ class RepBand(private val context: Context) {
                 if (++failed >= 3) throw RepException("Saved ${c.got} of ${plan.size} records, then the band stopped answering. Keep it close and try again.")
             }
         }
+        if (c.got == 0 && c.unreadable > 0) throw RepException("The band answered in a way this version can't read. Its software may have been updated.")
         if (parts > 0) progress(plan.size / parts.toFloat())
         val steps = if (clockUnset || !all) null else stepsNow()
         progress(1f)

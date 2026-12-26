@@ -42,7 +42,7 @@ data class Calibrate(val rhr: Double = 0.0, val hrvSeries: Int? = null, val word
 
         /** The band's daily readings, put on the same scale as the imported ones. */
         fun days(c: Context, all: List<RepProtocol.Series>, s: Saved, from: LocalDate): Pair<Days, List<String>> {
-            val look = c.getSharedPreferences("calibration", Context.MODE_PRIVATE); val read = RepProtocol.daily(all, s.profile, skip = DayLog(c).data.skipped).filterKeys { it >= from } // the day before is only there to complete the first night
+            val look = c.getSharedPreferences("calibration", Context.MODE_PRIVATE); val read = RepProtocol.daily(all, s.profile, skip = DayLog(c).data.skipped, known = s.merged()).filterKeys { it >= from } // the day before is only there to complete the first night
             // NoiseFit's HRV reaches the app by import or through Health Connect.
             val known = (s.history.keys + s.synced.keys).associateWith { d -> s.history[d].orEmpty().let { h -> if (Metric.HRV in h) h else h + s.synced[d].orEmpty().filterKeys { it == Metric.HRV } } }
             val cal = learn(all, read, known, Calibrate(look.getFloat("rhr", 0f).toDouble(), look.getInt("hrv", -1).takeIf { it >= 0 }))

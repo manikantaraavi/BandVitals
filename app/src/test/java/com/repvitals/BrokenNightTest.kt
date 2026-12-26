@@ -18,6 +18,24 @@ import java.time.ZoneId
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class BrokenNightTest {
+    @Test fun aShortDozeNeverWipesTheNight() = one(day(15 to sleep(-2.0, 6.0), 15 to sleep(14.0, 14.33)), 7.6)
+    @Test fun aDozeOnTheSofaIsNotTheNight() {
+        fun score(v: Map<Metric, Double>) = Scoring.sleep(v, 8.0, -1.5)!!.value
+        val v = day(15 to sleep(-1.5, 6.5), 16 to nap(-3.75, -3.0)); val plain = day(15 to sleep(-1.5, 6.5))
+        assertEquals(-1.5, v.getValue(Metric.BED), .01); assertEquals(.75, v[Metric.NAP] ?: 0.0, .01); assertTrue(score(v) >= score(plain))
+    }
+    @Test fun sleepByDayCountsWithoutANight() {
+        fun d(a: Double, b: Double) = RepProtocol.daily(listOf(RepProtocol.decodeSeries(breath(t, a to b))!!), null)[t].orEmpty()
+        assertEquals(1.5, d(14.0, 15.5)[Metric.NAP] ?: 0.0, .1); assertFalse(Metric.SLEEP in d(14.0, 15.5)); d(12.5, 19.5).let { assertEquals(7.0, it[Metric.SLEEP] ?: 0.0, .2); assertFalse("not twice", Metric.NAP in it) }
+    }
+    @Test fun anEveningNapSeenOnlyInBreathing() { val y = t.minusDays(1)
+        assertEquals(1.0, day(15 to sleep(-25.0, -17.5), 15 to sleep(-1.0, 6.5), -19 to breath(y, 18.0 to 19.0))[Metric.NAP] ?: 0.0, .1)
+        day(-19 to breath(y, 19.0 to 19.75, 23.0 to 24.0), 19 to breath(t, 0.0 to 6.5)).let { assertEquals(7.5, it.getValue(Metric.SLEEP), .1); assertEquals(-1.0, it[Metric.BED] ?: 99.0, .1) }
+    }
+    @Test fun anEarlyBedtimeCountsOnOneDay() { val y = t.minusDays(1)
+        val s = Saved(band = mapOf(y to day(15 to sleep(-4.5, -1.0), on = y))).with(mapOf(y to mapOf(Metric.STEPS to 4000.0, Metric.TRIMP to 20.0), t to day(15 to sleep(-4.5, 5.0))), PhoneDays(emptyMap(), emptyMap()), false).merged()
+        assertEquals(9.0, s.getValue(t).getValue(Metric.SLEEP), .1); assertFalse(Metric.SLEEP in s.getValue(y)); assertEquals(4000.0, s.getValue(y).getValue(Metric.STEPS), 0.0)
+    }
     private val c = ApplicationProvider.getApplicationContext<Context>(); private val t = LocalDate.now(); private val z = ZoneId.systemDefault()
     @Before fun clean() { File(c.filesDir, "rep_raw").deleteRecursively() }
     private fun s(h: Double) = t.atStartOfDay(z).toEpochSecond() + (h * 3600).toLong()
