@@ -58,7 +58,7 @@ internal fun ArrangeCards(done: () -> Unit) {
 }
 
 @Composable
-private fun Toggle(name: String, on: Boolean, change: () -> Unit) = Switch(on, { change() }, Modifier.semantics { contentDescription = name },
+internal fun Toggle(name: String, on: Boolean, change: () -> Unit) = Switch(on, { change() }, Modifier.semantics { contentDescription = name },
     colors = SwitchDefaults.colors(checkedTrackColor = Signal, checkedThumbColor = SignalInk, checkedBorderColor = Signal, uncheckedTrackColor = Sunk, uncheckedThumbColor = Muted, uncheckedBorderColor = Rule))
 
 // ---- Journal -------------------------------------------------------------------------------
@@ -244,7 +244,7 @@ internal fun AiChoice(phone: Phone, nano: Nano, fits: List<Model>, name: String?
             Model.entries.forEach { m -> val no = m.why(phone)
                 Line(m.title, if (m.mb >= 1000) "${(m.mb / 1000.0).f(1)} GB" else "${m.mb} MB", if (no != null) "$no, so not for this phone" else if (m == fits.first()) "Fits this phone. ${m.about}" else m.about)
                 if (no == null) { Note("File: ${m.file}", Muted); Link("Download ${m.title}") { page(m) } } }
-            if (fits.isNotEmpty()) { Note("Your browser downloads the file, because this app has no internet access. Then choose it here. Other .litertlm models may work too.", Muted); if (name == null) MainButton("Choose the file") { file() } }
+            if (fits.isNotEmpty()) { Note("Your browser downloads the file, because this app uses the internet only for its own updates. Then choose it here. Other .litertlm models may work too.", Muted); if (name == null) MainButton("Choose the file") { file() } }
         }
     }
 }
@@ -252,32 +252,14 @@ private fun open(c: android.content.Context, m: Model, vm: MainViewModel) { runC
 
 // ---- Updates -------------------------------------------------------------------------------
 
-/** A page in the browser compares this version with the newest release, so this app still needs no internet access. */
+/** Which of the release's files suits this phone. */
 internal object Update {
-    const val PAGE = "https://github.com/manikantaraavi/BandVitals/releases/latest"
     fun file(abis: List<String>) = when { "arm64-v8a" in abis -> "BandVitals-arm64.apk"; "armeabi-v7a" in abis && "x86_64" !in abis && "x86" !in abis -> "BandVitals-older-32bit.apk"; else -> "BandVitals-universal.apk" }
-    /** The browser draws this page over the app, so the app itself needs no internet access. A browser that can't do that opens it the usual way. */
-    fun sheet(url: String) = Intent(Intent.ACTION_VIEW, Uri.parse(url)).putExtras(android.os.Bundle().apply { putBinder("android.support.customtabs.extra.SESSION", null) }).putExtra("android.support.customtabs.extra.TITLE_VISIBILITY", 1)
-    fun link(version: String?, abis: List<String>) = "https://manikantaraavi.github.io/BandVitals/update.html?v=${version.orEmpty()}&file=${file(abis)}"
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun UpdateCard(vm: MainViewModel) {
-    val c = LocalContext.current; val abis = remember { android.os.Build.SUPPORTED_ABIS.toList() }
-    val version = remember { runCatching { c.packageManager.getPackageInfo(c.packageName, 0).versionName }.getOrNull() }
-    fun go(url: String) { runCatching { c.startActivity(Update.sheet(url)) }.onFailure { vm.message = "No browser found. The address is $url" } }
-    Section("Update") {
-        version?.let { Line("Your version", it) }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            MainButton("Check for updates") { go(Update.link(version, abis)) }; QuietButton("See what's new") { go(Update.PAGE) } }
-        Note("Opens a page over the app that tells you if there is a newer version, and downloads it if you want. Your browser loads it, because the app has no internet access. The page gets only the version number and which file suits your phone.", Muted)
-    }
 }
 
 // ---- What the app may do -------------------------------------------------------------------
 
-/** Every permission the app can ask you for, and why. Internet isn't among them. */
+/** Every permission the app can ask you for, and why. */
 internal enum class Ask(val title: String, val why: String) {
     BAND("Bluetooth", "To read your band. This is the only one the app really needs."), PLACE("Location", "Android 11 and older ask this for Bluetooth. The app never looks up where you are."),
     NOTES("Notifications", "Optional. For your morning and evening note, and the reminders you switch on."), STEPS("Physical activity", "Optional. To count phone steps while the band is off."),
@@ -293,8 +275,9 @@ internal enum class Ask(val title: String, val why: String) {
 internal fun PrivacyCard(vm: MainViewModel) {
     val c = LocalContext.current
     Section("Your data and permissions") {
-        Note("All your data is on this phone. The app has no internet access, no account and no ads.")
+        Note("All your data is on this phone. The app has no account and no ads, and never sends your readings anywhere.")
         Ask.here().forEach { a -> Line(a.title, when (a.given(c)) { true -> "Allowed"; false -> "Not allowed"; null -> "" }, a.why) }
+        Note("Android doesn't ask about internet access. The app uses it only to update itself from GitHub, and it can't reach any other address.", Muted)
         Note("The app also starts its hourly band reading again after the phone restarts. It can wake the phone and buzz, only for a silent alarm that you set.", Muted)
         QuietButton("Change permissions") { runCatching { c.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", c.packageName, null))) }.onFailure { vm.message = "Open your phone's settings, then Apps and BandVitals" } }
     }

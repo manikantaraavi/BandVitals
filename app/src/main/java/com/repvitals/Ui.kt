@@ -201,7 +201,7 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
     DayTitle(vm, null, if (date == today) vm.lastRead?.let { t -> "Band read ${ago(t)}" + (vm.battery?.let { ". Battery ${it.percent}%" + if (it.charge == 1) ", charging" else "" } ?: "") + if (vm.bluetoothOn) "" else ". Bluetooth is off" } else null)
     vm.battery?.takeIf { date == today && it.percent <= 20 && it.charge != 1 && it.charge != 3 }?.let { Panel { Text("Charge your band", style = body(17, Bad, 600)); Note("Its battery is at ${it.percent}%, so it may not last the night.") } }
     if (vm.repStep != null) Syncing(vm.repStep!!, vm.repProgress) else if (vm.syncing) Busy()
-    RingingCard(); if (date == today) { TourCard(vm); BackupReminder(vm) }
+    RingingCard(); if (date == today) UpdateNews(vm); if (date == today) { TourCard(vm); BackupReminder(vm) }
     if (days.isEmpty() && !vm.syncing) Panel("No readings yet") {
         Note("Read your Noise REP directly, or type in the numbers you see in NoiseFit.")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { MainButton("Connect") { open(4) }; QuietButton("Enter by hand") { editing = true } }
@@ -821,7 +821,12 @@ private fun BandScreen(vm: MainViewModel, p: Profile) {
             Column { vm.power.daysLeft(b.percent)?.takeIf { b.charge != 1 }?.let { d -> Text(if (d < 1) "Less than a day left" else "About ${d.f(if (d < 3) 1 else 0)} days left", style = body(17, Ink, 600)) }
                 vm.batteryAt?.let { Note("Read ${ago(it)}", Muted) } } }
         BatteryChart(vm.power.points)
-        vm.power.perDay?.let { Line("Uses each day", "${it.f(0)}%") } ?: Note("Time left appears after about 12 hours of readings.")
+        val power = vm.power; val byDay = remember(power) { power.daily(LocalDate.now()) }
+        if (b.charge != 1) power.daysLeft(b.percent)?.let { d -> java.time.LocalDateTime.now().plusMinutes((d * 1440).toLong()).let { Line("Runs out around", it.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM")), "At the pace of the last 7 days") } }
+        power.fullLasts?.let { Line("A full charge lasts", "about ${it.f(if (it < 3) 1 else 0)} days") }
+        if (byDay.size >= 2) { Text("Used each day", style = body(15, Muted, 500)); UseBars(byDay.map { (d, v) -> d.format(java.time.format.DateTimeFormatter.ofPattern("EEE")) to v }) }
+        power.day?.let { v -> Line("In the day", "${v.f(0)}%", "7 am to 10 pm") }; power.night?.let { v -> Line("In the night", "${v.f(0)}%", "10 pm to 7 am") }
+        power.perDay?.let { Line("Average use a day", "${it.f(0)}%") } ?: Note("Time left appears after about 12 hours of readings.")
         vm.power.charged?.let { (t, v) -> Line("Last charged", "to $v%", "${t.toLocalDate().format(DAY)}, ${clock(t.hour + t.minute / 60.0)}") }
     } }
     Section("Appearance") { Pills(Mode.entries, vm.mode, Mode::word) { vm.pickMode(it) } }

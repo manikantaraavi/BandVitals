@@ -4,7 +4,7 @@
 
 **Your band. Your data. Your phone.**
 
-An Android app that reads a Noise REP fitness band directly over Bluetooth. No account, no ads, no subscription, and no internet access.
+An Android app that reads a Noise REP fitness band directly over Bluetooth. No account, no ads, no subscription, and your readings never leave the phone.
 
 **[Download the newest version](https://github.com/manikantaraavi/BandVitals/releases/latest/download/BandVitals-arm64.apk)** for nearly every phone since 2017, or [pick another file](#which-file-to-download).
 
@@ -30,7 +30,7 @@ An Android app that reads a Noise REP fitness band directly over Bluetooth. No a
 
 ## Good to know
 
-- **Private.** The app has no internet permission, so it can't send your readings anywhere. They leave the phone only in a backup or log file that you save yourself.
+- **Private.** The app never sends your readings anywhere. They leave the phone only in a backup or log file that you save yourself. It uses the internet for one thing, its own updates, and its [network rule](app/src/main/res/xml/network.xml) trusts GitHub's addresses only.
 - **Read only.** It never changes, resets or deletes anything on the band.
 - **Not medical.** Scores and the biological age are estimates.
 - **Early.** It has been used with one band and one phone so far. Reports from other phones are welcome under Issues.
@@ -51,7 +51,7 @@ It needs Android 8 or newer. Android asks you to allow installs from your browse
 
 ## Updates
 
-In the app, open **Band > Update** and tap **Check for updates**. A page opens over the app, says whether there is a newer version and downloads it. Your browser loads it, so the app still needs no internet access. Android installs it over the old one, keeping your data. Every change to the code that passes the tests becomes a new release.
+In the app, open **Band > Update** and tap **Check for updates**. The app asks GitHub for the newest version, downloads it, checks its fingerprint and hands it to Android to install over the old one, keeping your data. The first time, Android asks you to allow installs from BandVitals. A daily check is there too, off until you switch it on. Every change to the code that passes the tests becomes a new release.
 
 ## Backup
 
@@ -85,7 +85,7 @@ You need JDK 21 and the Android SDK.
 
 The app can also buzz the phone for a silent alarm you set, and start its hourly reading again after a restart. Android doesn't ask about these.
 
-Internet access isn't on the list, and the build stops if a library adds it.
+It has internet access only to update itself from GitHub ([Updater.kt](app/src/main/java/com/repvitals/Updater.kt)). It sends no readings and nothing about you. The build stops if the rule that allows only GitHub is missing.
 
 ## Credits
 

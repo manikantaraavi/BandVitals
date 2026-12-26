@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
-    <!-- No INTERNET permission on purpose: readings cannot leave the phone. Libraries that ask for it are overruled. -->
-    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+    <!-- Only for the app's own updates (Updater.kt). xml/network.xml lets it reach GitHub and nothing else. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Keeps a workout recording alive with the screen off. -->
@@ -47,6 +48,7 @@
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="BandVitals"
+        android:networkSecurityConfig="@xml/network"
         android:theme="@style/AppTheme">
         <activity
             android:name=".MainActivity"
@@ -62,6 +64,9 @@
         </activity>
         <service android:name=".RepJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".LiveService" android:exported="false" android:foregroundServiceType="connectedDevice" android:stopWithTask="true" />
+        <receiver android:name=".UpdateAnswer" android:exported="false" />
+        <!-- A library would use this to send its own usage figures. Without it they have nowhere to go. -->
+        <service android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery" tools:node="remove" />
         <service android:name=".WakeService" android:exported="false" android:foregroundServiceType="systemExempted" />
         <receiver android:name=".WakeAgain" android:exported="false">
             <intent-filter>

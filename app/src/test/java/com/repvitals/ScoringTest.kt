@@ -251,6 +251,10 @@ class ScoringTest {
         val p = Power((0L..48L).map { t.plusHours(it) to (76 - it / 2).toInt() } + listOf(t.plusHours(49) to 80, t.plusHours(50) to 100) + (51L..60L).map { t.plusHours(it) to (100 - (it - 50) / 2).toInt() })
         assertEquals(12.0, p.perDay!!, .5); assertEquals(95 / p.perDay!!, p.daysLeft(95)!!, .01); assertEquals(t.plusHours(50) to 100, p.charged)
         assertNull("too little to judge by", Power((0L..5L).map { t.plusHours(it) to 80 }).perDay)
+        // Five days with half a percent an hour in the day and a tenth at night, then left on the charger at 100% for a day.
+        var left = 100.0; val falling = (0L..119L).map { h -> val x = t.plusHours(h); (x to Math.round(left).toInt()).also { left -= if (x.hour in 7..21) .5 else .1 } }
+        val q = Power(falling + (121L..145L).map { t.plusHours(it) to 100 }); assertEquals(7.5, q.day!!, .8); assertEquals(.9, q.night!!, .5); assertEquals("time at 100% on the charger isn't use", 8.4, q.perDay!!, .6); assertEquals(100 / q.perDay!!, q.fullLasts!!, .01)
+        val each = q.daily(t.toLocalDate().plusDays(5)); assertEquals(5, each.size); each.forEach { assertEquals(8.4, it.second, 1.1) }; assertEquals("today isn't over", 4, q.daily(t.toLocalDate().plusDays(4)).size); assertTrue(Power(emptyList()).daily(t.toLocalDate()).isEmpty())
     }
 
     @Test fun awakeTimesComeFromTheNight() {

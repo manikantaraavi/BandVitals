@@ -101,6 +101,7 @@ abstract class TabsTest(private val mode: String, private val prefix: String) : 
             raw.save(d, 23, replyBytes(d, 23, S(3, ByteArray(24) { (if (d == t) 74 - it / 2 else 88 - it / 2).toByte() })))
         }
         raw.save(t, 16, replyBytes(t, 16, S(2, S(1, P(1, 1) + P(2, t.atTime(15, 0).atZone(java.time.ZoneId.systemDefault()).toEpochSecond()) + P(3, t.atTime(16, 25).atZone(java.time.ZoneId.systemDefault()).toEpochSecond()) + P(4, 5100)))))
+        for (i in 2L..6L) raw.save(t.minusDays(i), 23, replyBytes(t.minusDays(i), 23, S(3, ByteArray(24) { h -> (30 + i * 11 - h * (8 + i % 3) / 24).toByte() })))
         raw.saveBattery(com.repvitals.RepProtocol.Battery(64, 2))
         ActivityScenario.launch(MainActivity::class.java).use { s ->
             rule.waitUntil(10_000) { rule.onAllNodesWithText("6 pm").fetchSemanticsNodes().isNotEmpty() }

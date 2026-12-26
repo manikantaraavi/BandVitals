@@ -1,0 +1,76 @@
+package com.repvitals
+
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageInstaller
+import androidx.compose.ui.test.*
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.File
+import java.net.URL
+import java.security.MessageDigest
+
+private const val HOME = "https://github.com/manikantaraavi/BandVitals/releases/download/v9.0.1/"
+private fun sum(b: ByteArray) = MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
+private fun answer(b: ByteArray, tag: String = "v9.0.1", url: String = HOME, sha: String = sum(b)) = """{"tag_name":"$tag","assets":[{"name":"SHA256.txt","size":3,"digest":"sha256:00","browser_download_url":"${HOME}SHA256.txt"},{"name":"BandVitals-arm64.apk","size":${b.size},"digest":"sha256:$sha","browser_download_url":"${url}BandVitals-arm64.apk"}]}"""
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class UpdaterTest {
+    private val c = ApplicationProvider.getApplicationContext<Context>(); private val apk = ByteArray(300_000) { (it * 7).toByte() }; private val file = "BandVitals-arm64.apk"; private val real = Updater.open
+    private fun kept() = File(c.cacheDir, "update/BandVitals.apk")
+    /** Progress is told on the main thread, so that must keep turning while the work runs elsewhere. */
+    private fun work(w: suspend () -> Unit) { val j = CoroutineScope(Dispatchers.Default).launch { w() }; val stop = System.currentTimeMillis() + 60_000
+        while (!j.isCompleted && System.currentTimeMillis() < stop) { org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle(); Thread.sleep(5) }; assertTrue(j.isCompleted) }
+    @org.junit.After fun back() { Updater.open = real; Updater.clear(c) }
+
+    @Test fun onlyGitHubAndOnlyNewer() {
+        assertTrue(Updater.newer("1.1.21", "1.1.9")); assertFalse(Updater.newer("1.1.16", "1.1.21")); assertFalse(Updater.newer("v1.1.21", "1.1.21")); assertTrue(Updater.newer("2", "1.9.9")); assertFalse(Updater.newer("latest", "1.1.1"))
+        for (u in listOf("https://api.github.com/x", "https://github.com/x", "https://release-assets.githubusercontent.com/x")) assertTrue(u, Updater.allowed(URL(u)))
+        for (u in listOf("http://github.com/x", "https://github.com.evil.example/x", "https://evilgithub.com/x", "https://evilgithubusercontent.com/x", "https://example.com/github.com")) assertFalse(u, Updater.allowed(URL(u)))
+        assertEquals("9.0.1", Updater.read(answer(apk), file)!!.version); assertNull(Updater.read(answer(apk, url = "https://example.com/"), file)); assertNull(Updater.read(answer(apk, sha = "12"), file)); assertNull(Updater.read(answer(apk), "other.apk")); assertNull(Updater.read("{}", file)); assertNull(Updater.read("<html>", file))
+    }
+    @Test fun anUpdateIsFoundDownloadedAndChecked() {
+        Updater.open = { u -> (if (u == Updater.LATEST) answer(apk).toByteArray() else apk).inputStream() }
+        work { Updater.check(c, mine = "9.0.1", file = file) }; assertEquals(Updater.State.Newest, Updater.state); work { Updater.check(c, mine = "9.1", file = file) }; assertEquals("a newer app isn't sent back", Updater.State.Newest, Updater.state)
+        work { Updater.check(c, mine = "1.1.21", file = file) }; val r = (Updater.state as Updater.State.Ready).r
+        work { Updater.download(c, r) { true } }; assertTrue(Updater.state.toString(), Updater.state is Updater.State.Install); assertArrayEquals(apk, kept().readBytes())
+        work { Updater.download(c, r) }; assertTrue("not an app of ours", Updater.state is Updater.State.Failed); assertFalse(kept().exists())
+        for (bad in listOf(apk.copyOf(apk.size - 1), apk + 1, apk.copyOf().also { it[5] = 99 })) { Updater.open = { bad.inputStream() }; work { Updater.download(c, r) { true } }; assertTrue(Updater.state is Updater.State.Failed); assertFalse(kept().exists()) }
+        Updater.open = { throw java.net.UnknownHostException() }; work { Updater.check(c) }; assertTrue((Updater.state as Updater.State.Failed).why.startsWith("No connection"))
+        Updater.clear(c); work { Updater.check(c, quiet = true) }; assertEquals("the daily check keeps quiet", Updater.State.Idle, Updater.state)
+    }
+    @Test fun dailyCheckIsYourChoice() {
+        val now = 1_800_000_000_000L; assertFalse(Updater.due(c, now)); Updater.setAuto(c, true); assertTrue(Updater.due(c, now)); c.getSharedPreferences("update", 0).edit().putLong("last", now - 3_600_000).commit(); assertFalse(Updater.due(c, now)); assertTrue(Updater.due(c, now + 86_400_000))
+        val told = Intent().putExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE_STORAGE); UpdateAnswer().onReceive(c, told); assertTrue(Updater.state is Updater.State.Failed)
+    }
+    /** Asks the real GitHub. Only with LIVE=1, as a test shouldn't fail because a site is down. */
+    @Test fun theRealReleaseComesThrough() {
+        org.junit.Assume.assumeTrue(System.getenv("LIVE") == "1"); work { Updater.check(c, mine = "1.1.1", file = file) }; val r = (Updater.state as? Updater.State.Ready)?.r ?: error(Updater.state)
+        work { Updater.download(c, r) { true } }; assertTrue(Updater.state.toString(), Updater.state is Updater.State.Install); assertEquals(r.bytes, kept().length()); println("live: ${r.version}, ${r.bytes} bytes")
+    }
+}
+
+/** The whole way through the card, in the app. */
+class UpdateScreenTest : ScreenTest() {
+    @Test fun nothingOpensOutsideTheApp() {
+        val c = ApplicationProvider.getApplicationContext<android.app.Application>(); c.getSharedPreferences("look", 0).edit().putString("mode", "DARK").putBoolean("toured", true).commit(); fillDays(c); val apk = ByteArray(90_000) { 3 }; val real = Updater.open; lateinit var vm: MainViewModel
+        fun SemanticsNodeInteraction.tap() { performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick); rule.waitForIdle() }
+        fun until(what: () -> Boolean) = rule.waitUntil(20_000) { org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle(); what() }
+        try { androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java).use { s ->
+            s.onActivity { vm = androidx.lifecycle.ViewModelProvider(it)[MainViewModel::class.java]; vm.goTo = 4 }; rule.waitForIdle()
+            Updater.open = { answer(apk, tag = "v1.0").toByteArray().replace(c).inputStream() }; rule.onNodeWithText("Check for updates").tap(); until { Updater.state == Updater.State.Newest }; rule.onNodeWithText("You have the newest version").assertExists()
+            Updater.open = { answer(apk).toByteArray().replace(c).inputStream() }; rule.onNodeWithText("Check again").tap(); until { Updater.state is Updater.State.Ready }; rule.onNodeWithText("Version 9.0.1 is ready").performScrollTo(); s.shot("u1-ready")
+            s.onActivity { vm.goTo = 0 }; rule.waitForIdle(); rule.onNodeWithText("Download update").assertExists(); s.shot("u2-today"); assertNull("no browser", org.robolectric.Shadows.shadowOf(c).nextStartedActivity)
+        } } finally { Updater.open = real; Updater.clear(c) }
+    }
+    /** The test phone may count as another kind, so offer it the file it asks for. */
+    private fun ByteArray.replace(c: Context) = decodeToString().replace("\"BandVitals-arm64.apk\"", "\"${Update.file(android.os.Build.SUPPORTED_ABIS.toList())}\"").toByteArray()
+}

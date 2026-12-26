@@ -13,7 +13,9 @@ for f in "$to"/*.apk; do
   "$JAVA_HOME/bin/java" -jar "$tools/lib/apksigner.jar" verify "$f"
   # Read it all first, so a failing tool stops the release instead of passing the check.
   about=$("$aapt" dump badging "$f")
-  if grep -qE 'permission.(INTERNET|ACCESS_NETWORK_STATE)' <<< "$about"; then echo "$f asks for internet access" >&2; exit 1; fi
+  # The internet is only for updates: the rule that allows GitHub alone must be in, and the library that reports usage must be out.
+  inside=$("$aapt" dump xmltree --file AndroidManifest.xml "$f")
+  if ! grep -q networkSecurityConfig <<< "$inside" || grep -qE 'TransportBackendDiscovery|permission.ACCESS_NETWORK_STATE' <<< "$inside"; then echo "$f could reach more than GitHub" >&2; exit 1; fi
   if ! grep -qF "versionCode='$count' versionName='1.1.$count'" <<< "$about"; then echo "$f doesn't have version 1.1.$count" >&2; exit 1; fi
 done
 (cd "$to" && sha256sum BandVitals-*.apk | tee SHA256.txt && ls -lh BandVitals-*.apk)

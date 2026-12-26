@@ -31,9 +31,6 @@ class DayLogTest {
         assertEquals(DayLog.Match(80.0, 40.0), DayLog.match(feel, ::score)); assertTrue(DayLog.match(feel, ::score)!!.fits); assertFalse(DayLog.match(feel) { 60 }!!.fits); assertNull(DayLog.match(feel - t, ::score)); assertNull(DayLog.match(feel) { null })
         assertNotNull(DayLog.clash(5, 20)); assertNotNull(DayLog.clash(1, 90)); assertNull(DayLog.clash(3, 20)); assertNull(DayLog.clash(5, 50)); assertNull(DayLog.clash(null, 20))
     }
-    @Test fun updatesOpenOverTheApp() {
-        val i = Update.sheet(Update.link("1.1.18", listOf("arm64-v8a"))); assertEquals(android.content.Intent.ACTION_VIEW, i.action); assertTrue("asks the browser for a sheet", i.extras!!.containsKey("android.support.customtabs.extra.SESSION")); assertEquals("manikantaraavi.github.io", i.data!!.host)
-    }
     @Test fun theAlarmIsKeptRingsOnceAndStops() {
         val c = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>(); val am = org.robolectric.Shadows.shadowOf(c.getSystemService(android.app.AlarmManager::class.java)); Wake.clear(c)
         val now = t.atTime(22, 0); assertEquals(t.plusDays(1).atTime(6, 45), Wake.next(java.time.LocalTime.of(6, 45), now)); assertEquals(t.atTime(22, 30), Wake.next(java.time.LocalTime.of(22, 30), now)); assertEquals(t.plusDays(1).atTime(22, 0), Wake.next(java.time.LocalTime.of(22, 0), now))

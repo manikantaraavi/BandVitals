@@ -69,7 +69,7 @@ class MoreTest {
     }
 
     @Test fun eachPhoneGetsItsOwnUpdate() {
-        assertEquals("https://manikantaraavi.github.io/BandVitals/update.html?v=1.1.14&file=BandVitals-arm64.apk", Update.link("1.1.14", listOf("arm64-v8a", "armeabi-v7a")))
+        assertEquals("BandVitals-arm64.apk", Update.file(listOf("arm64-v8a", "armeabi-v7a")))
         assertEquals("BandVitals-older-32bit.apk", Update.file(listOf("armeabi-v7a", "armeabi"))); assertEquals("BandVitals-universal.apk", Update.file(listOf("x86_64", "x86"))); assertEquals("BandVitals-universal.apk", Update.file(emptyList()))
     }
 

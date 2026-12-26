@@ -368,6 +368,17 @@ fun ZoneBars(minutes: List<Int>) {
     }
 }
 
+/** Percent of battery used on each day. */
+@Composable
+fun UseBars(days: List<Pair<String, Double>>) {
+    val grow by reveal(Unit); val most = days.maxOf { it.second }.coerceAtLeast(1.0)
+    days.forEach { (name, v) -> Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Text(name, Modifier.widthIn(min = 44.dp), style = body(15, Muted, 500))
+        Canvas(Modifier.weight(1f).height(10.dp)) { val r = CornerRadius(size.height / 2); drawRoundRect(Sunk, cornerRadius = r); drawRoundRect(Rule, cornerRadius = r, style = Stroke(1.dp.toPx()))
+            if (v >= .5) { val w = (size.width * (v / most).toFloat() * grow).coerceAtLeast(size.height); drawRoundRect(Brush.horizontalGradient(listOf(Tone.RECOVERY.c.copy(.55f), Tone.RECOVERY.c), 0f, w), size = Size(w, size.height), cornerRadius = r) } }
+        Text("${v.f(0)}%", Modifier.widthIn(min = 40.dp), style = body(15, Ink, 600)) } }
+}
+
 /** Seven upright faders, one per day. */
 @Composable
 fun WeekFaders(week: List<Pair<LocalDate, Int?>>, selected: LocalDate, tone: Tone, pick: (LocalDate) -> Unit) {
