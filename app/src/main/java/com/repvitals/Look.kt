@@ -128,17 +128,17 @@ val Metric.short get() = label.substringBefore(" (")
 /** A part made of words and rows: the same pane of glass as an instrument. */
 @Composable
 fun Section(title: String? = null, tag: String? = null, content: @Composable ColumnScope.() -> Unit) =
-    Panel(title, tag, content)
+    Panel(title, tag, content = content)
 
 /** A pane of clear glass over the ribbons. What lies in it is flat. */
 @Composable
-fun Panel(title: String? = null, tag: String? = null, content: @Composable ColumnScope.() -> Unit) {
+fun Panel(title: String? = null, tag: String? = null, edge: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     // The page is built in one go, so a card waits until it is scrolled to before it and its chart move.
     var seen by rememberSaveable { mutableStateOf(false) }; val rise = remember { androidx.compose.animation.core.Animatable(if (seen) 1f else 0f) }
     val tall = androidx.compose.ui.platform.LocalView.current
     LaunchedEffect(seen) { if (seen) rise.animateTo(1f, tween(420, easing = LinearOutSlowInEasing)) }
     val watch = if (seen) Modifier else Modifier.onGloballyPositioned { if (it.positionInWindow().y < tall.rootView.height * .94f) seen = true }
-    Column(watch.graphicsLayer { translationY = (1 - rise.value) * 28.dp.toPx(); alpha = .35f + .65f * rise.value }.fillMaxWidth().glass(28.dp).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(watch.graphicsLayer { translationY = (1 - rise.value) * 28.dp.toPx(); alpha = .35f + .65f * rise.value }.fillMaxWidth().glass(28.dp).then(edge).padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Head(title, tag); CompositionLocalProvider(LocalSeen provides seen) { content() }
     }
 }

@@ -227,7 +227,7 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
         }
     }
     Panel { DayFigures(vm, p, date, day, sleep, effort, target, open); PhoneStepsButton(vm) }
-    if (date == today && vm.repLive) Panel { Column(Modifier.press(bleed = 10) { open(2) }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    if (date == today && vm.repLive) Panel(edge = Modifier.beat(vm.trace.lastOrNull()?.takeIf { vm.repPulse != PulseCheck.State.STUCK })) { Column(Modifier.press(bleed = 10) { open(2) }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val stuck = vm.repPulse == PulseCheck.State.STUCK
         Line(if (stuck) "Last heart rate" else "Heart rate now", vm.repBpm?.let { "$it bpm" } ?: "–", vm.pulseWords)
         if (!stuck) LiveTrace(vm.trace, 72)

@@ -26,6 +26,8 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.draw.drawWithContent
+import kotlinx.coroutines.launch
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.*
@@ -284,6 +286,19 @@ fun Gauge(name: String, figure: String?, line: String, part: Float?, tone: Tone,
             if (part != null) (size.width * part.coerceIn(0f, 1f) * grow).coerceAtLeast(size.height).let { w -> drawRoundRect(Brush.horizontalGradient(listOf(tone.weak, tone.c), 0f, w), size = Size(w, size.height), cornerRadius = r) }
         }
         Text(line, style = body(13, Muted))
+    }
+}
+
+/** Light round the edge of a live card: it swells with each new reading and fades, so nothing runs while nothing arrives. */
+@Composable
+fun Modifier.beat(reading: Any?, corner: Int = 28): Modifier {
+    val b = remember { Animatable(0f) }; val still = remember { Animatable(0f) }
+    LaunchedEffect(reading) { if (reading != null) { b.snapTo(1f); still.snapTo(0f); kotlinx.coroutines.coroutineScope { val turn = this; turn.launch { still.animateTo(1f, tween(1600, easing = LinearOutSlowInEasing)) }; b.animateTo(0f, tween(1600, easing = LinearOutSlowInEasing)) } } }
+    return drawWithContent {
+        drawContent(); val w = 2.dp.toPx(); val k = .45f + .55f * b.value; val r = CornerRadius(corner.dp.toPx()); val turn = still.value * 360f
+        val at = Math.toRadians(turn - 135.0); val far = size.maxDimension / 2; val dir = Offset(kotlin.math.cos(at).toFloat(), kotlin.math.sin(at).toFloat()) * far
+        val line = Brush.linearGradient(listOf(Tone.HEART.c.copy(k), Tone.NIGHT.c.copy(.25f * k), Tone.MOVE.c.copy(.7f * k)), center + dir, center - dir)
+        for ((wide, strength) in listOf(9f to .10f, 5f to .18f, 1f to 1f)) drawRoundRect(line, Offset(w / 2, w / 2), Size(size.width - w, size.height - w), r, alpha = strength, style = Stroke(w * wide))
     }
 }
 
