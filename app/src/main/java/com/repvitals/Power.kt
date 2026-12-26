@@ -41,3 +41,17 @@ class Power(points: List<Pair<LocalDateTime, Int>>) {
         }
     }
 }
+
+/** How the band's battery holds up over months. The band itself doesn't report this, so a day's use now is compared with a day's use at the start. */
+data class Wear(val percent: Int?, val day: Int) {
+    val word get() = percent?.let { if (it >= 90) "Good" else if (it >= 75) "A little weaker" else "Weaker" }
+    companion object {
+        const val DAYS = 60
+        fun of(points: List<Pair<LocalDateTime, Int>>, today: LocalDate = LocalDate.now()): Wear {
+            val first = points.minOfOrNull { it.first }?.toLocalDate() ?: return Wear(null, 0); val day = (today.toEpochDay() - first.toEpochDay()).toInt() + 1
+            val all = Power(points).daily(today, day.toLong()); val old = all.filter { it.first < first.plusDays(28) }.map { it.second }; val new = all.filter { it.first >= today.minusDays(28) }.map { it.second }
+            if (day <= DAYS || old.size < 10 || new.size < 10 || Insights.median(new) <= 0) return Wear(null, day)
+            return Wear(Math.round(100 * Insights.median(old) / Insights.median(new)).toInt().coerceAtMost(100), day)
+        }
+    }
+}

@@ -112,7 +112,9 @@ abstract class TabsTest(private val mode: String, private val prefix: String) : 
                 rule.onAllNodesWithText(tab).onLast().performClick()
                 s.shot("$prefix${i + 2}-$tab")
             }
-            rule.onNodeWithText("Health Connect (optional)").assertExists()
+            // Every page behind the Band menu opens, and Back returns to the menu.
+            for (page in BandPage.entries) { rule.onAllNodes(hasText(page.title) and hasClickAction()).onFirst().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick); rule.waitForIdle(); rule.onNodeWithContentDescription("Back to Band").assertExists(); s.shot("${prefix}b-${page.name}")
+                if (page.ordinal % 2 == 0) rule.onNodeWithContentDescription("Back to Band").performClick() else s.onActivity { it.onBackPressedDispatcher.onBackPressed() }; rule.waitForIdle(); rule.onNodeWithText("Read my band").assertExists() }
             // A wrong nap can be corrected, and the correction survives the next band read.
             rule.onAllNodesWithText("Sleep").onLast().performClick()
             rule.onNodeWithText("Correct the nap time").performScrollTo().performClick()

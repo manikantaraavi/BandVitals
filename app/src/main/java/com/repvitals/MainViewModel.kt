@@ -95,6 +95,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The screen a widget asked for. */
     var goTo by mutableStateOf<Int?>(null)
+    /** The page open inside the Band tab. Null is its menu. */
+    internal var page by mutableStateOf<BandPage?>(null)
+    var wear by mutableStateOf(Wear(null, 0)); private set
     private fun refreshWidgets() { viewModelScope.launch(Dispatchers.Default) { runCatching { Widgets.refresh(getApplication()) } } }
 
     val bluetoothOn get() = lowEnergyReady(getApplication())
@@ -220,7 +223,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val from = LocalDate.now().minusDays(30)
             val all = repRaw.load(from.minusDays(1))
             runCatching { phoneSteps.sample() }
-            power = Power.of(all, repRaw); repRaw.batteryLog().lastOrNull()?.let { battery = it.second; batteryAt = it.first }
+            power = Power.of(all, repRaw); wear = Wear.of(repRaw.allBattery()); repRaw.batteryLog().lastOrNull()?.let { battery = it.second; batteryAt = it.first }
             fun line(m: Int) = all.filter { it.metric == m }.associate { s -> s.date to RepProtocol.slots(s).filter { it.second in 1..100 } }.filterValues { it.size >= 2 }
             extras = Extras(RepProtocol.nights(all), RepProtocol.sports(all), all.filter { it.metric == RepProtocol.M_ACTIVITY }.associate { it.date to RepProtocol.moved(it) }, line(RepProtocol.M_21), line(RepProtocol.M_STRESS))
             naps = mutableListOf<RepProtocol.Nap>().also { RepProtocol.daily(all, null, found = it) }
@@ -434,7 +437,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         discardLive()
     }
 
-    fun deleteAll() { extras = Extras(); battery = null; batteryAt = null; power = Power(emptyList()); naps = emptyList(); Calibrate.clear(getApplication()); bandJob?.cancel(); syncJob?.cancel(); lastRead = null; Coach.clear(getApplication()); note = null; noteFacts = emptyList(); RepJob.cancel(getApplication()); ble.close(); stopRepLive(); repRaw.clear(); phoneSteps.clear(); timedSteps = emptyList(); pulse = emptyMap(); trace = emptyList(); repReport = null; repUnconfirmed = emptyList(); discardLive(); sources = emptyList(); water.clear(); journal.clear(); dayLog.clear(); Wake.clear(getApplication()); stopUpdate(); Updater.clear(getApplication()); closeGym(); LocalAi.clear(getApplication()); modelName = null; noteJob?.cancel(); LocalAi.pick(getApplication(), LocalAi.Writer.BEST); writer = LocalAi.Writer.BEST; Nudge.clear(getApplication()); Cards.reset(getApplication()); Backup.clear(getApplication()); showBackup(); Goals.clear(getApplication()); RepLog.clear(getApplication()); update(Saved()); store.deleteCopies() }
+    fun deleteAll() { extras = Extras(); battery = null; batteryAt = null; power = Power(emptyList()); wear = Wear(null, 0); page = null; naps = emptyList(); Calibrate.clear(getApplication()); bandJob?.cancel(); syncJob?.cancel(); lastRead = null; Coach.clear(getApplication()); note = null; noteFacts = emptyList(); RepJob.cancel(getApplication()); ble.close(); stopRepLive(); repRaw.clear(); phoneSteps.clear(); timedSteps = emptyList(); pulse = emptyMap(); trace = emptyList(); repReport = null; repUnconfirmed = emptyList(); discardLive(); sources = emptyList(); water.clear(); journal.clear(); dayLog.clear(); Wake.clear(getApplication()); stopUpdate(); Updater.clear(getApplication()); closeGym(); LocalAi.clear(getApplication()); modelName = null; noteJob?.cancel(); LocalAi.pick(getApplication(), LocalAi.Writer.BEST); writer = LocalAi.Writer.BEST; Nudge.clear(getApplication()); Cards.reset(getApplication()); Backup.clear(getApplication()); showBackup(); Goals.clear(getApplication()); RepLog.clear(getApplication()); update(Saved()); store.deleteCopies() }
     // ---- Backup --------------------------------------------------------------------------
     /** [auto]: the app refreshes the file by itself. */
     class BackupState(val at: Long?, val auto: Boolean, val failed: Boolean, val undo: Boolean, val locked: Boolean)

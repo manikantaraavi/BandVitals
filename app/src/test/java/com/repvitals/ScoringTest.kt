@@ -255,6 +255,10 @@ class ScoringTest {
         var left = 100.0; val falling = (0L..119L).map { h -> val x = t.plusHours(h); (x to Math.round(left).toInt()).also { left -= if (x.hour in 7..21) .5 else .1 } }
         val q = Power(falling + (121L..145L).map { t.plusHours(it) to 100 }); assertEquals(7.5, q.day!!, .8); assertEquals(.9, q.night!!, .5); assertEquals("time at 100% on the charger isn't use", 8.4, q.perDay!!, .6); assertEquals(100 / q.perDay!!, q.fullLasts!!, .01)
         val each = q.daily(t.toLocalDate().plusDays(5)); assertEquals(5, each.size); each.forEach { assertEquals(8.4, it.second, 1.1) }; assertEquals("today isn't over", 4, q.daily(t.toLocalDate().plusDays(4)).size); assertTrue(Power(emptyList()).daily(t.toLocalDate()).isEmpty())
+        // Hourly readings for some days, with a day's use that grows from 10% to [end], charged when low.
+        fun months(days: Int, end: Double): List<Pair<java.time.LocalDateTime, Int>> { var x = 100.0; return (0 until days * 24L).map { h -> x -= (10 + (end - 10) * h / (days * 24.0)) / 24; if (x < 10) x = 100.0; t.plusHours(h) to Math.round(x).toInt() } }
+        fun wear(days: Int, end: Double) = Wear.of(months(days, end), t.toLocalDate().plusDays(days.toLong()))
+        assertEquals(Wear(null, 31), wear(30, 10.0)); assertTrue(wear(120, 10.0).percent!! >= 95); assertEquals("Good", wear(120, 10.0).word); assertEquals(75.0, wear(120, 15.0).percent!!.toDouble(), 6.0); assertEquals(Wear(null, 0), Wear.of(emptyList()))
     }
 
     @Test fun awakeTimesComeFromTheNight() {

@@ -93,12 +93,13 @@ private fun Screens(vm: MainViewModel) {
     LaunchedEffect(vm.goTo) { vm.goTo?.let { if (profile != null) tab = it; vm.goTo = null } }
     val wall = rememberGraphicsLayer(); val scene = rememberGraphicsLayer()
     val (one, two) = when (if (profile == null) 0 else tab) { 0 -> Tone.RECOVERY to Tone.NIGHT; 1 -> Tone.NIGHT to Tone.HEART; 2 -> Tone.MOVE to Tone.HEART; 3 -> Tone.HEART to Tone.NIGHT; else -> Tone.NIGHT to Tone.RECOVERY }
-    CompositionLocalProvider(LocalWall provides wall, LocalScene provides scene) { Scaffold(containerColor = Paper, snackbarHost = { SnackbarHost(snack) { News(it.visuals.message) } }, bottomBar = { if (profile != null) NavBar(tab) { tab = it } }) { pad ->
+    CompositionLocalProvider(LocalWall provides wall, LocalScene provides scene) { Scaffold(containerColor = Paper, snackbarHost = { SnackbarHost(snack) { News(it.visuals.message) } }, bottomBar = { if (profile != null) NavBar(tab) { if (it == 4) vm.page = null; tab = it } }) { pad ->
         Box(Modifier.fillMaxSize().seenBy(scene)) {
         Wall(one.c, two.c, Modifier.seenBy(wall))
         // Each tab keeps its place, and one fades into the next.
         val places = rememberSaveableStateHolder()
-        AnimatedContent(if (profile == null) -1 else tab, transitionSpec = { fadeIn(tween(170, 40)) togetherWith fadeOut(tween(70)) }) { page -> places.SaveableStateProvider(page) {
+        // A page inside the Band tab counts as a page of its own, so it starts at its top and the menu keeps its place.
+        AnimatedContent(if (profile == null) -1 else if (tab == 4) 4 + 10 * ((vm.page?.ordinal ?: -1) + 1) else tab, transitionSpec = { fadeIn(tween(170, 40)) togetherWith fadeOut(tween(70)) }) { at -> val page = if (at < 0) at else at % 10; places.SaveableStateProvider(at) {
             val scroll = rememberScrollState()
             Column(Modifier.padding(top = pad.calculateTopPadding()).imePadding().fillMaxSize().verticalScroll(scroll).padding(horizontal = 16.dp).padding(top = 12.dp, bottom = pad.calculateBottomPadding() + 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 if (page < 0 || profile == null) {
@@ -113,7 +114,7 @@ private fun Screens(vm: MainViewModel) {
                     1 -> SleepScreen(vm, profile)
                     2 -> ActivityScreen(vm, profile)
                     3 -> TrendsScreen(vm, profile)
-                    else -> BandScreen(vm, profile)
+                    else -> BandScreen(vm, profile, BandPage.entries.getOrNull(at / 10 - 1))
                 }
             }
         } }
@@ -245,7 +246,7 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
     @Composable fun show(card: Card) { when (card) {
         Card.FEEL -> if (date == today && days.isNotEmpty() && java.time.LocalTime.now().hour >= 4) FeelCard(vm, date, recovery?.value) { Scoring.recovery(days, it, p.sleepNeedH)?.value }
         Card.TONIGHT -> if (date == today && days.isNotEmpty()) TonightCard(days, p, date)
-        Card.ALARM -> if (date == today) AlarmPanel(remember(days, p, date) { Insights.tonight(days, p.sleepNeedH, date).wake }) { vm.message = it }
+        Card.ALARM -> if (date == today) AlarmPanel(short = true, usual = remember(days, p, date) { Insights.tonight(days, p.sleepNeedH, date).wake }) { vm.message = it }
         Card.NOTE -> if (date == today && days.isNotEmpty()) NoteCard(vm)
         Card.STORY -> if (date == today && story != null) StoryCard(story)
         Card.JOURNAL -> JournalCard(vm, date, effects)
@@ -574,7 +575,7 @@ private fun SleepScreen(vm: MainViewModel, p: Profile) {
             n.inBed?.let { Line("Time in bed", hm(it / 60), "${(100 * slept / (it / 60)).coerceAtMost(100.0).f(0)}% of it asleep") }
         }
     }
-    if (today == now) { TonightCard(days, p, today); AlarmPanel(remember(days, p, today) { Insights.tonight(days, p.sleepNeedH, today).wake }) { vm.message = it } }
+    if (today == now) { TonightCard(days, p, today); AlarmPanel(usual = remember(days, p, today) { Insights.tonight(days, p.sleepNeedH, today).wake }) { vm.message = it } }
     val debt = Insights.sleepDebt(days, p.sleepNeedH, today)
     Section("Sleep bank") {
         if (debt == null) Note("Needs 5 nights in the last 7.")
@@ -800,60 +801,141 @@ internal fun rememberBlePermission(vm: MainViewModel, refused: (() -> Unit)? = n
 
 // ---- Band and settings -------------------------------------------------------------------
 
-@Composable
-private fun BandScreen(vm: MainViewModel, p: Profile) {
-    val context = LocalContext.current
-    var editing by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf(false) }
-    var more by rememberSaveable { mutableStateOf(false) }
-    val ask = rememberLauncherForActivityResult(PermissionController.createRequestPermissionResultContract()) { granted ->
-        if (granted.isEmpty()) vm.message = "No access given. You can allow it in Health Connect settings."
-        vm.sync()
-    }
-    val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let { uri -> vm.importFile(uri) } }
-    val saveLog = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { it?.let(vm::saveLog) }
-    fun openHealthConnect() = runCatching { context.startActivity(Intent(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS)) }.onFailure { vm.message = "Couldn't open Health Connect" }
+/** The pages behind the Band tab's menu, by what you come to do. */
+internal enum class BandPage(val title: String) { BATTERY("Band battery"), PROFILE("Your profile"), REMINDERS("Reminders"), LOOK("Look and widgets"), AI("Daily note and AI"), BACKUP("Backup and data"), HEALTH("Health Connect"), PRIVACY("Privacy and permissions"), UPDATE("Update"), DETAILS("Help and details") }
 
-    Title("Band and data")
-    vm.battery?.let { b -> Panel("Band battery", when (b.charge) { 1 -> "Charging"; 3 -> "Full"; else -> null }) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+/** A row that opens a page. */
+@Composable
+private fun MenuRow(title: String, sub: String?, bad: Boolean = false, click: () -> Unit) =
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).press(bleed = 10, click = click), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) { Text(title, style = body(17, Ink, 500)); if (sub != null) Text(sub, style = body(14, if (bad) Bad else Muted)) }
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = Muted)
+    }
+
+@Composable
+private fun BandScreen(vm: MainViewModel, p: Profile, page: BandPage?) {
+    BackHandler(page != null && vm.page != null) { vm.page = null }
+    if (page == null) { BandMenu(vm, p); return }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        IconButton({ vm.page = null }, Modifier.size(48.dp).offset(x = (-12).dp)) { Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Back to Band", tint = Ink) }
+        Box(Modifier.offset(x = (-12).dp)) { Title(page.title) }
+    }
+    when (page) {
+        BandPage.BATTERY -> BatteryPage(vm)
+        BandPage.PROFILE -> ProfilePage(vm, p)
+        BandPage.REMINDERS -> RemindersCard(vm)
+        BandPage.LOOK -> { Section("Appearance") { Pills(Mode.entries, vm.mode, Mode::word) { vm.pickMode(it) } }; WidgetsCard(vm) }
+        BandPage.AI -> AiCard(vm)
+        BandPage.BACKUP -> { BackupCard(vm); DataCards(vm) }
+        BandPage.HEALTH -> HealthPage(vm)
+        BandPage.PRIVACY -> PrivacyCard(vm)
+        BandPage.UPDATE -> UpdateCard(vm)
+        BandPage.DETAILS -> DetailsPage(vm)
+    }
+}
+
+@Composable
+private fun BandMenu(vm: MainViewModel, p: Profile) {
+    val c = LocalContext.current; val withPermission = rememberBlePermission(vm)
+    Title("Band")
+    Panel("Noise REP", when (vm.battery?.charge) { 1 -> "Charging"; 3 -> "Full"; else -> null }) {
+        vm.battery?.let { b -> FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), itemVerticalAlignment = Alignment.CenterVertically) {
             Text("${b.percent}%", style = display(64, if (b.percent <= 20 && b.charge != 1) Bad else Ink))
-            Column { vm.power.daysLeft(b.percent)?.takeIf { b.charge != 1 }?.let { d -> Text(if (d < 1) "Less than a day left" else "About ${d.f(if (d < 3) 1 else 0)} days left", style = body(17, Ink, 600)) }
-                vm.batteryAt?.let { Note("Read ${ago(it)}", Muted) } } }
-        BatteryChart(vm.power.points)
-        val power = vm.power; val byDay = remember(power) { power.daily(LocalDate.now()) }
-        if (b.charge != 1) power.daysLeft(b.percent)?.let { d -> java.time.LocalDateTime.now().plusMinutes((d * 1440).toLong()).let { Line("Runs out around", it.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM")), "At the pace of the last 7 days") } }
+            Column { DaysLeft(vm, b); vm.batteryAt?.let { Note("Read ${ago(it)}", Muted) } } } }
+        MainButton(if (vm.repStep == null) "Read my band" else "Working…", enabled = vm.repStep == null) { withPermission { vm.syncBand() } }
+        vm.repStep?.let { Syncing(it, vm.repProgress) }
+        vm.repReport?.let { r -> Line("Steps today", r.stepsToday?.toString() ?: "Not sent"); Line("Readings received", "${r.received.values.sumOf { it.size }}", r.received.values.flatten().distinct().mapNotNull { REP_NAMES[it] }.joinToString()) }
+        if (vm.battery == null) Note("If it isn't found, put it on its powered dock until the light flashes blue. Don't unpair it: that erases the band.", Muted)
+        else MenuRow("Band battery", vm.wear.word?.let { "Health: $it" } ?: "Use each day, how long it lasts, health") { vm.page = BandPage.BATTERY }
+    }
+    fun open(x: BandPage): () -> Unit = { vm.page = x }
+    Section("You") {
+        MenuRow(BandPage.PROFILE.title, "${p.age(LocalDate.now()).toInt()} years, ${p.heightCm.f(0)} cm, ${p.weightKg.f(0)} kg", click = open(BandPage.PROFILE))
+        MenuRow(BandPage.REMINDERS.title, Nudge.Kind.entries.filter { Nudge.on(c, it) }.joinToString { it.title }.ifEmpty { "All off" }, click = open(BandPage.REMINDERS))
+        MenuRow(BandPage.LOOK.title, vm.mode.word, click = open(BandPage.LOOK))
+        MenuRow(BandPage.AI.title, "Who writes your daily note", click = open(BandPage.AI))
+    }
+    Section("Your data") {
+        val b = vm.backup; MenuRow(BandPage.BACKUP.title, if (b.failed) "The last backup didn't work" else b.at?.let { "Last saved ${ago(it)}" } ?: "No backup yet", bad = b.failed, click = open(BandPage.BACKUP))
+        MenuRow(BandPage.HEALTH.title, if (vm.connected) "Connected" else "Optional", click = open(BandPage.HEALTH))
+        MenuRow(BandPage.PRIVACY.title, "What the app may do, and why", click = open(BandPage.PRIVACY))
+    }
+    Section("App") {
+        MenuRow(BandPage.UPDATE.title, (Updater.state as? Updater.State.Ready)?.let { "Version ${it.r.version} is ready" } ?: "Version ${Updater.version(c)}", click = open(BandPage.UPDATE))
+        MenuRow("Take the tour", "What each tab shows") { vm.touring = true }
+        MenuRow(BandPage.DETAILS.title, "Finding the band, app log", click = open(BandPage.DETAILS))
+    }
+}
+
+@Composable
+private fun DaysLeft(vm: MainViewModel, b: RepProtocol.Battery) { vm.power.daysLeft(b.percent)?.takeIf { b.charge != 1 }?.let { d -> Text(if (d < 1) "Less than a day left" else "About ${d.f(if (d < 3) 1 else 0)} days left", style = body(17, Ink, 600)) } }
+
+@Composable
+private fun BatteryPage(vm: MainViewModel) {
+    val b = vm.battery ?: return Note("Read your band first, then its battery shows here."); val power = vm.power; val byDay = remember(power) { power.daily(LocalDate.now()) }
+    Panel("Now", when (b.charge) { 1 -> "Charging"; 3 -> "Full"; else -> null }) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), itemVerticalAlignment = Alignment.CenterVertically) { Text("${b.percent}%", style = display(64, if (b.percent <= 20 && b.charge != 1) Bad else Ink)); Column { DaysLeft(vm, b); vm.batteryAt?.let { Note("Read ${ago(it)}", Muted) } } }
+        BatteryChart(power.points)
+        if (b.charge != 1) power.daysLeft(b.percent)?.let { d -> java.time.LocalDateTime.now().plusMinutes((d * 1440).toLong()).let { Line("Runs out around", it.format(DateTimeFormatter.ofPattern("EEE d MMM")), "At the pace of the last 7 days") } }
+        power.charged?.let { (t, v) -> Line("Last charged", "to $v%", "${t.toLocalDate().format(DAY)}, ${clock(t.hour + t.minute / 60.0)}") }
+    }
+    Panel("Battery use") {
+        power.perDay?.let { Line("Average a day", "${it.f(0)}%") } ?: Note("This appears after about 12 hours of readings.")
         power.fullLasts?.let { Line("A full charge lasts", "about ${it.f(if (it < 3) 1 else 0)} days") }
-        if (byDay.size >= 2) { Text("Used each day", style = body(15, Muted, 500)); UseBars(byDay.map { (d, v) -> d.format(java.time.format.DateTimeFormatter.ofPattern("EEE")) to v }) }
         power.day?.let { v -> Line("In the day", "${v.f(0)}%", "7 am to 10 pm") }; power.night?.let { v -> Line("In the night", "${v.f(0)}%", "10 pm to 7 am") }
-        power.perDay?.let { Line("Average use a day", "${it.f(0)}%") } ?: Note("Time left appears after about 12 hours of readings.")
-        vm.power.charged?.let { (t, v) -> Line("Last charged", "to $v%", "${t.toLocalDate().format(DAY)}, ${clock(t.hour + t.minute / 60.0)}") }
-    } }
-    Section("Appearance") { Pills(Mode.entries, vm.mode, Mode::word) { vm.pickMode(it) } }
-    RemindersCard(vm)
-    AiCard(vm)
+        if (byDay.size >= 2) { Text("Used each day", style = body(15, Muted, 500)); UseBars(byDay.map { (d, v) -> d.format(DateTimeFormatter.ofPattern("EEE")) to v }) }
+    }
+    val w = vm.wear
+    Panel("Battery health", w.word) {
+        if (w.percent != null) { Text("${w.percent}%", style = display(48)); Note(if (w.percent >= 100) "A full charge lasts as long as when you started." else "A full charge lasts about ${100 - w.percent}% less than when you started.") }
+        else if (w.day in 1..Wear.DAYS) { Text("Learning, day ${w.day} of ${Wear.DAYS}", style = body(17, Ink, 600)); Note("It compares how fast the battery drains now with your first weeks. Batteries age slowly, so an earlier answer would be a guess.") }
+        else Note("Not enough full days of battery readings yet.")
+        Note("An estimate. The band doesn't report its own battery health. Cold, long workouts and more frequent measuring also use more.", Muted)
+    }
+}
+
+@Composable
+private fun ProfilePage(vm: MainViewModel, p: Profile) {
+    var editing by rememberSaveable { mutableStateOf(false) }
+    Section("About you") {
+        Line("Age", p.age(LocalDate.now()).f(1)); Line("Height", "${p.heightCm.f(0)} cm"); Line("Weight", "${p.weightKg.f(1)} kg"); Line("Sleep need", hm(p.sleepNeedH))
+        QuietButton(if (editing) "Close" else "Edit profile") { editing = !editing }
+    }
+    if (editing) ProfileForm(p) { vm.setProfile(it); editing = false }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WidgetsCard(vm: MainViewModel) {
+    val context = LocalContext.current
     Section("Home screen widgets") {
         Note("Tap one to put it on your home screen. They update about every half hour, and whenever you use the app.")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Face.entries.forEach { f -> QuietButton(f.title) { if (!Widgets.add(context, f)) vm.message = "Hold an empty spot on your home screen, then choose Widgets and BandVitals" } }
         }
     }
-    val withPermission = rememberBlePermission(vm)
-    Section("Noise REP") {
-        MainButton(if (vm.repStep == null) "Read my band" else "Working…", enabled = vm.repStep == null) { withPermission { vm.syncBand() } }
-        vm.repStep?.let { Syncing(it, vm.repProgress) }
-        vm.repReport?.let { r -> Line("Steps today", r.stepsToday?.toString() ?: "Not sent"); Line("Readings received", "${r.received.values.sumOf { it.size }}", r.received.values.flatten().distinct().mapNotNull { REP_NAMES[it] }.joinToString()) }
-        Note("Only reads: nothing on the band is changed or deleted. The app also reads it about once an hour in the background to record your sleep, though Android may delay that.")
-        Note("If it isn't found, put it on its powered dock until the light flashes blue. Don't unpair it: that erases the band.", Muted)
-    }
-    BackupCard(vm)
-    PrivacyCard(vm)
-    UpdateCard(vm)
-    Link("Take the tour") { vm.touring = true }
+}
+
+@Composable
+private fun DataCards(vm: MainViewModel) {
+    var deleting by remember { mutableStateOf(false) }
+    val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let { uri -> vm.importFile(uri) } }
     Section("Past data", if (vm.saved.history.isEmpty()) null else "${vm.saved.history.size} days") {
         Note("Bring in earlier days from a BandVitals data file or backup.")
         QuietButton("Import a file") { import.launch(ANY_FILE) }
     }
+    Section("Start over") { Note("Removes everything stored in this app. Save a backup first."); Link("Delete all data", Bad) { deleting = true } }
+    if (deleting) Question("Delete all data?", "This removes your profile and every reading stored in this app. Data in Health Connect and NoiseFit isn't touched.", "Delete", "Cancel", { deleting = false }) { deleting = false; vm.deleteAll() }
+}
+
+@Composable
+private fun HealthPage(vm: MainViewModel) {
+    val context = LocalContext.current
+    val ask = rememberLauncherForActivityResult(PermissionController.createRequestPermissionResultContract()) { granted ->
+        if (granted.isEmpty()) vm.message = "No access given. You can allow it in Health Connect settings."
+        vm.sync()
+    }
+    fun openHealthConnect() = runCatching { context.startActivity(Intent(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS)) }.onFailure { vm.message = "Couldn't open Health Connect" }
     Section("Health Connect (optional)") {
         if (!vm.healthAvailable) Note("Health Connect isn't available on this phone. Install or update it from the Play Store.")
         else {
@@ -866,16 +948,16 @@ private fun BandScreen(vm: MainViewModel, p: Profile) {
             vm.sources.filter { it.count > 0 || it.problem != null }.forEach { r -> Line(r.type, if (r.count == 0) "None" else "${r.count}", r.problem ?: r.apps.joinToString { appName(context.packageManager, it) }.ifEmpty { null }) }
         }
     }
-    Section("Profile") {
-        Line("Age", p.age(LocalDate.now()).f(1)); Line("Height", "${p.heightCm.f(0)} cm"); Line("Weight", "${p.weightKg.f(1)} kg"); Line("Sleep need", hm(p.sleepNeedH))
-        QuietButton(if (editing) "Close" else "Edit profile") { editing = !editing }
+}
+
+@Composable
+private fun DetailsPage(vm: MainViewModel) {
+    val context = LocalContext.current; val saveLog = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { it?.let(vm::saveLog) }
+    Section("If the band isn't found") {
+        Note("Put it on its powered dock until the light flashes blue, then tap Read my band. Close NoiseFit if it is open. Don't unpair the band: that erases it.")
+        Note("The app only reads: nothing on the band is changed or deleted. It also reads it about once an hour in the background to record your sleep, though Android may delay that.", Muted)
     }
-    if (editing) ProfileForm(p) { vm.setProfile(it); editing = false }
-    Panel {
-        Link(if (more) "Hide technical details" else "Technical details") { more = !more }
-        Link("Delete all data", Bad) { deleting = true }
-    }
-    if (more) Section("Technical details") {
+    Section("Technical details") {
         val r = vm.repReport
         if (r == null) Note("Read the band to see details.") else {
             r.info?.let { Line("Firmware", it.firmware, it.model) }
@@ -886,7 +968,6 @@ private fun BandScreen(vm: MainViewModel, p: Profile) {
         remember(vm.repStep, vm.repReport) { RepLog.lines(context).takeLast(6) }.forEach { Note(it, Muted) }
         if (vm.repUnconfirmed.isNotEmpty()) { Note("Not used in scores yet:"); vm.repUnconfirmed.forEach { Note(it) } }
     }
-    if (deleting) Question("Delete all data?", "This removes your profile and every reading stored in this app. Data in Health Connect and NoiseFit isn't touched.", "Delete", "Cancel", { deleting = false }) { deleting = false; vm.deleteAll() }
 }
 
 /** Phones name the type of the same file differently, and a wrong guess greys it out. What is inside is checked instead. */

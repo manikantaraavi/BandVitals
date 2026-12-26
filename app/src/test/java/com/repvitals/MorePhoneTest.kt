@@ -99,7 +99,7 @@ abstract class MoreScreenTest(private val mode: String, private val prefix: Stri
             repeat(4) { i -> pop("${prefix}n4-story$i"); rule.onNodeWithText("Next").tap(); rule.waitForIdle() }; pop("${prefix}n4-story4"); rule.onNodeWithText("Done").tap()
             s.onActivity { vm.goTo = 2 }; rule.waitForIdle(); s.onActivity { vm.startGym(90) }; rule.onNodeWithText("Set done").tap(); rule.onNodeWithText("Rest").assertExists(); s.shot("${prefix}n5-gym")
             rule.onNodeWithText("Start next set").tap(); assertEquals(1, vm.gym!!.sets); rule.onNodeWithText("Finish").tap(); rule.onNodeWithText("1 set").assertExists(); s.shot("${prefix}n6-gym-over"); rule.onNodeWithText("Close").tap()
-            s.onActivity { vm.goTo = 4 }; rule.waitForIdle(); rule.onNodeWithText("AI on this phone").assertExists(); s.shot("${prefix}n7-band")
+            s.onActivity { vm.goTo = 4; vm.page = BandPage.AI }; rule.waitForIdle(); rule.onNodeWithText("AI on this phone").assertExists(); s.shot("${prefix}n7-band")
         }
     }
     /** A dialog has a window of its own. */

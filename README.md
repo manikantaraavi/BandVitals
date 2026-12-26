@@ -26,6 +26,7 @@ An Android app that reads a Noise REP fitness band directly over Bluetooth. No a
 - **"Not a workout"**, to take a motorbike ride or a stressful hour out of your effort
 - **Biological age estimate**, trends, a journal and a weekly story
 - **A daily note**, written by fixed rules or by an AI model on your phone
+- **Band battery**: days left, use each day, and an estimate of its health after 60 days
 - **Backup** to a file you choose, with a password if you like
 
 ## Good to know
@@ -55,11 +56,11 @@ In the app, open **Band > Update** and tap **Check for updates**. The app asks G
 
 ## Backup
 
-In **Band > Backup** you save everything to one file, in a place you choose. It can stay on the phone. Copy it to a computer too, in case the phone is lost. The app then updates that file about once a day by itself. You can lock it with a password (AES-256). A forgotten password can't be recovered. Restoring works on a new phone too, and can be undone.
+In **Band > Backup and data** you save everything to one file, in a place you choose. It can stay on the phone. Copy it to a computer too, in case the phone is lost. The app then updates that file about once a day by itself. You can lock it with a password (AES-256). A forgotten password can't be recovered. Restoring works on a new phone too, and can be undone.
 
 ## AI notes
 
-The daily note is written by fixed rules on every phone. On phones with Gemini Nano, that model rewrites it. On other 64-bit phones, **Band > AI on this phone** shows which model fits the phone's memory. You download the file with your browser and pick it in the app. It runs only on the phone.
+The daily note is written by fixed rules on every phone. On phones with Gemini Nano, that model rewrites it. On other 64-bit phones, **Band > Daily note and AI** shows which model fits the phone's memory. You download the file with your browser and pick it in the app. It runs only on the phone.
 
 The app works fully without a model, and says so when none is downloaded. In the same place you choose who writes the note, or turn AI off.
 

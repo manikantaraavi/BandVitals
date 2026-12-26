@@ -277,7 +277,7 @@ internal fun PrivacyCard(vm: MainViewModel) {
     Section("Your data and permissions") {
         Note("All your data is on this phone. The app has no account and no ads, and never sends your readings anywhere.")
         Ask.here().forEach { a -> Line(a.title, when (a.given(c)) { true -> "Allowed"; false -> "Not allowed"; null -> "" }, a.why) }
-        Note("Android doesn't ask about internet access. The app uses it only to update itself from GitHub, and it can't reach any other address.", Muted)
+        Note("Android doesn't ask about internet access. The app uses it only to update itself from GitHub, and it is set to trust only GitHub's addresses.", Muted)
         Note("The app also starts its hourly band reading again after the phone restarts. It can wake the phone and buzz, only for a silent alarm that you set.", Muted)
         QuietButton("Change permissions") { runCatching { c.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", c.packageName, null))) }.onFailure { vm.message = "Open your phone's settings, then Apps and BandVitals" } }
     }

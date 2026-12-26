@@ -73,6 +73,9 @@ class RepRaw(context: Context) {
         // One damaged file must not hide the rest.
         .flatMap { f -> runCatching { RepProtocol.decodeAll(f.readBytes()) }.getOrDefault(emptyList()) }
         .onEach { s -> if (s.metric == RepProtocol.M_SLEEP || s.metric == RepProtocol.M_NAP || s.metric == RepProtocol.M_SPORT) s.zone = runCatching { java.time.ZoneId.of(File(dir, "${s.date}.zone").readText()) }.getOrNull() }
+    /** Every battery reading ever kept, for changes over months. */
+    fun allBattery(): List<Pair<java.time.LocalDateTime, Int>> { val now = java.time.LocalDateTime.now(); return dir.listFiles().orEmpty().filter { it.name.endsWith("_${RepProtocol.M_BATTERY}.bin") }
+        .flatMap { f -> runCatching { RepProtocol.decodeAll(f.readBytes()) }.getOrDefault(emptyList()) }.flatMap { RepProtocol.slots(it) }.filter { it.second in 1..100 && it.first <= now } }
     /** When the band last answered, so the app can say how old its readings are. */
     fun lastRead(): Long? = File(dir, "read_at").takeIf { it.exists() }?.readText()?.toLongOrNull() ?: dir.listFiles()?.filter { it.name.endsWith(".bin") }?.maxOfOrNull { it.lastModified() }
     /** Phone steps after this moment can't be in the band's total. */

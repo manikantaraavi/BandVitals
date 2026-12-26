@@ -63,7 +63,8 @@ abstract class DayScreenTest(private val mode: String, private val prefix: Strin
             s.onActivity { vm = androidx.lifecycle.ViewModelProvider(it)[MainViewModel::class.java] }
             rule.waitUntil(20_000) { org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle(); vm.pulse.containsKey(t) && load() > 40 }
             if (java.time.LocalTime.now().hour >= 4) { rule.onNodeWithText("Good").tap(); assertEquals(4, vm.dayLog.data.feel[t]) }
-            rule.onNodeWithText("Set an alarm").tap(); pop("${prefix}d0-time"); rule.onNodeWithText("Set alarm").tap(); assertNotNull(Wake.at); rule.onNodeWithText("Turn it off").assertExists(); rule.onNodeWithText("Medium").tap(); assertEquals(Wake.Strength.MEDIUM, Wake.strength); s.shot("${prefix}d1-today")
+            rule.onNodeWithText("Set an alarm").tap(); pop("${prefix}d0-time"); rule.onNodeWithText("Set alarm").tap(); assertNotNull(Wake.at); rule.onNodeWithText("Turn it off").assertExists(); s.shot("${prefix}d1-today")
+            s.onActivity { vm.goTo = 1 }; rule.waitForIdle(); rule.onNodeWithText("Medium").tap(); assertEquals(Wake.Strength.MEDIUM, Wake.strength); s.onActivity { vm.goTo = 0 }; rule.waitForIdle()
             rule.onNodeWithText("Turn it off").tap(); assertNull(Wake.at); rule.onNodeWithText("Set an alarm").assertExists()
             s.onActivity { vm.goTo = 2 }; rule.waitForIdle(); val full = load(); rule.onNodeWithText("Not a workout").tap()
             rule.waitUntil(20_000) { org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle(); load() < full / 2 }; rule.onNodeWithText("Not counted").assertExists(); s.shot("${prefix}d2-ride")

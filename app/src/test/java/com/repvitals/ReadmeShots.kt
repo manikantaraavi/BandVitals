@@ -20,7 +20,7 @@ abstract class ReadmeShots(private val mode: String, private val prefix: String)
             s.onActivity { vm = androidx.lifecycle.ViewModelProvider(it)[MainViewModel::class.java] }; rule.waitForIdle()
             rule.onNodeWithText("No backup yet").assertExists(); rule.onNodeWithText("Not now").performScrollTo().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick); rule.waitForIdle(); rule.onNodeWithText("No backup yet").assertDoesNotExist()
             listOf("today", "sleep", "activity", "trends").forEachIndexed { i, n -> s.onActivity { vm.goTo = i }; s.shot("${prefix}r-$n") }
-            s.onActivity { vm.goTo = 4 }; rule.onNodeWithText("Set a password").performScrollTo(); s.shot("${prefix}r-backup")
+            s.onActivity { vm.goTo = 4; vm.page = BandPage.BACKUP }; rule.onNodeWithText("Set a password").performScrollTo(); s.shot("${prefix}r-backup")
             rule.onNodeWithText("Set a password").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick); rule.onNodeWithText("Lock it").assertIsNotEnabled(); rule.onNode(hasSetTextAction() and hasText("Password")).performTextInput("a long one"); rule.onNodeWithText("Lock it").assertIsEnabled().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
             rule.waitUntil(20_000) { org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle(); vm.backup.locked }; rule.onNodeWithText("Change password").assertExists()
         }

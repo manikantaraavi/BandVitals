@@ -65,7 +65,7 @@ class UpdateScreenTest : ScreenTest() {
         fun SemanticsNodeInteraction.tap() { performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick); rule.waitForIdle() }
         fun until(what: () -> Boolean) = rule.waitUntil(20_000) { org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle(); what() }
         try { androidx.test.core.app.ActivityScenario.launch(MainActivity::class.java).use { s ->
-            s.onActivity { vm = androidx.lifecycle.ViewModelProvider(it)[MainViewModel::class.java]; vm.goTo = 4 }; rule.waitForIdle()
+            s.onActivity { vm = androidx.lifecycle.ViewModelProvider(it)[MainViewModel::class.java]; vm.goTo = 4; vm.page = BandPage.UPDATE }; rule.waitForIdle()
             Updater.open = { answer(apk, tag = "v1.0").toByteArray().replace(c).inputStream() }; rule.onNodeWithText("Check for updates").tap(); until { Updater.state == Updater.State.Newest }; rule.onNodeWithText("You have the newest version").assertExists()
             Updater.open = { answer(apk).toByteArray().replace(c).inputStream() }; rule.onNodeWithText("Check again").tap(); until { Updater.state is Updater.State.Ready }; rule.onNodeWithText("Version 9.0.1 is ready").performScrollTo(); s.shot("u1-ready")
             s.onActivity { vm.goTo = 0 }; rule.waitForIdle(); rule.onNodeWithText("Download update").assertExists(); s.shot("u2-today"); assertNull("no browser", org.robolectric.Shadows.shadowOf(c).nextStartedActivity)

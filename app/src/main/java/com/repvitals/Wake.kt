@@ -111,10 +111,10 @@ class WakeAgain : BroadcastReceiver() { override fun onReceive(c: Context, i: In
 internal fun RingingCard() { if (Wake.ringing) { val c = LocalContext.current; Panel("Time to wake up") { FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
     MainButton("Stop the alarm") { WakeService.send(c, WakeService.STOP) }; QuietButton("${Wake.MINUTES} more minutes") { WakeService.send(c, WakeService.LATER) } } } } }
 
-/** [usual]: hours after midnight, offered first in the picker. */
+/** [usual]: hours after midnight, offered first in the picker. [short]: for Today, without the strength, which the Sleep tab has. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun AlarmPanel(usual: Double?, say: (String) -> Unit) {
+internal fun AlarmPanel(usual: Double?, short: Boolean = false, say: (String) -> Unit) {
     val c = LocalContext.current; var picking by remember { mutableStateOf(false) }; val at = Wake.at
     val now by produceState(LocalDateTime.now(), at) { while (true) { value = LocalDateTime.now(); kotlinx.coroutines.delay(20_000) } }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (!it) say("The alarm still buzzes, but you can stop it only in the app") }
@@ -123,6 +123,7 @@ internal fun AlarmPanel(usual: Double?, say: (String) -> Unit) {
         else Note("Wakes you with a buzz from your phone, without sound. Keep the phone under your pillow or right next to you.")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (at == null) MainButton("Set an alarm") { picking = true } else { QuietButton("Change time") { picking = true }; QuietButton("Turn it off") { Wake.off(c) } } }
+        if (short) { Note("Choose how strong it buzzes in the Sleep tab.", Muted); return@Panel }
         Text("How strong", style = body(15, Muted, 500))
         Pills(Wake.Strength.entries, Wake.strength, { it.label }) { Wake.pick(c, it) }
         Note(if (Wake.canBuzz(c)) "Tap one to feel it. The alarm buzzes for up to ${Wake.MINUTES} minutes. It is your phone that buzzes, not the band." else "This phone can't vibrate, so the alarm won't work here.", Muted)
