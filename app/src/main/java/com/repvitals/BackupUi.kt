@@ -5,6 +5,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -31,7 +32,7 @@ internal fun BackupReminder(vm: MainViewModel) {
 @Composable
 internal fun BackupPassword(vm: MainViewModel) {
     if (vm.closed != null) { OpenLocked(vm); return }
-    var asking by remember { mutableStateOf(false) }; var removing by remember { mutableStateOf(false) }
+    var asking by rememberSaveable { mutableStateOf(false) }; var removing by rememberSaveable { mutableStateOf(false) }
     Line("Password", if (vm.backup.locked) "On" else "Off", if (vm.backup.locked) "Nobody can read the file without it" else "Anyone who gets the file can read your health data")
     if (vm.unlocking && vm.closed == null) Note("Writing your backup…", Muted)
     else if (asking) PasswordEntry("Lock your backup", "Use at least ${Lock.SHORTEST} characters and write it down. If you forget it, nobody can open the backup, not even this app.", "Lock it", false, null, true, { asking = false }) { asking = false; vm.lockBackup(it) }
@@ -46,13 +47,18 @@ internal fun BackupPassword(vm: MainViewModel) {
 @Composable
 internal fun OpenLocked(vm: MainViewModel) = PasswordEntry("This backup is locked", "Type the password you gave it.", "Open", vm.unlocking, vm.wrong, false, { vm.closed = null; vm.wrong = null }) { vm.unlock(it) }
 
+/** A password being typed. It outlives turning the phone but is only ever in memory, so Android never saves it with the screen. */
+internal class Typed : androidx.lifecycle.ViewModel() { var word by mutableStateOf("") }
+
 /** Asks for a password. It stays readable while you type: a typing mistake here would lock you out later. */
 @Composable
 internal fun PasswordEntry(title: String, text: String, yes: String, busy: Boolean, wrong: String?, new: Boolean, cancel: () -> Unit, go: (String) -> Unit) {
-    var word by remember { mutableStateOf("") }
+    val screen = androidx.compose.ui.platform.LocalContext.current as androidx.activity.ComponentActivity
+    val typed = remember(screen) { androidx.lifecycle.ViewModelProvider(screen)[Typed::class.java] }; val word = typed.word
+    DisposableEffect(typed) { onDispose { if (!screen.isChangingConfigurations) typed.word = "" } }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text(title, Modifier.semantics { heading() }, style = body(17, Ink, 600)); Note(text)
-        Entry("Password", word, wrong, type = KeyboardType.Password) { word = it }
+        Entry("Password", word, wrong, type = KeyboardType.Password) { typed.word = it }
         Row(Modifier.padding(top = 6.dp), Arrangement.spacedBy(8.dp)) { MainButton(if (busy) "Opening…" else yes, !busy && word.length >= if (new) Lock.SHORTEST else 1) { go(word) }; QuietButton("Cancel", click = cancel) }
     }
 }
