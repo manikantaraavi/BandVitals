@@ -74,6 +74,15 @@ class RepRaw(context: Context) {
         java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
         return how
     }
+    /** A band whose clock is a day behind still counts on yesterday's total. That shows when [total] carries on from yesterday's record and today has none. */
+    fun yesterdays(total: Int, today: LocalDate = LocalDate.now()): Boolean {
+        fun walked(d: LocalDate) = File(dir, "${d}_${RepProtocol.M_ACTIVITY}.bin").takeIf { it.exists() }?.let { f -> runCatching { RepProtocol.decodeSeries(f.readBytes())?.let { RepProtocol.steps(it) } }.getOrNull() } ?: 0
+        if (walked(today) > 0) { behind = null; return false }
+        // Once seen it holds for the day, as the total grows away from the record.
+        if (behind == today) return true
+        val before = walked(today.minusDays(1))
+        return (before >= 500 && total in before..before + 300).also { if (it) behind = today }
+    }
     fun load(from: LocalDate): List<RepProtocol.Series> = dir.listFiles().orEmpty()
         .filter { f -> f.name.endsWith(".bin") && runCatching { LocalDate.parse(f.name.take(10)) >= from }.getOrDefault(false) }
         // One damaged file must not hide the rest.
@@ -98,10 +107,10 @@ class RepRaw(context: Context) {
     fun batteryLog(): List<Pair<Long, RepProtocol.Battery>> = File(dir, "battery.txt").takeIf { it.exists() }?.readLines().orEmpty().mapNotNull { l ->
         l.split(",").mapNotNull { it.toLongOrNull() }.takeIf { it.size == 3 }?.let { it[0] to RepProtocol.Battery(it[1].toInt(), it[2].toInt()) } }
     fun clear() { dir.deleteRecursively() }
-    private companion object { val MOMENTS = setOf(RepProtocol.M_SLEEP, RepProtocol.M_NAP, RepProtocol.M_SPORT) }
+    internal companion object { @Volatile var behind: LocalDate? = null; private val MOMENTS = setOf(RepProtocol.M_SLEEP, RepProtocol.M_NAP, RepProtocol.M_SPORT) }
 }
 
-data class RepReport(val info: RepProtocol.Info?, val stored: Map<LocalDate, List<Int>>, val received: Map<LocalDate, List<Int>>, val clockUnset: Boolean, val address: String, val stepsToday: Int?)
+data class RepReport(val info: RepProtocol.Info?, val stored: Map<LocalDate, List<Int>>, val received: Map<LocalDate, List<Int>>, val clockUnset: Boolean, val address: String, val stepsToday: Int?, val clockBehind: Boolean = false)
 
 /**
  * True when the band can be reached. With the Bluetooth switch off, Android often keeps the low-energy radio running for
@@ -349,11 +358,12 @@ class RepBand(private val context: Context) {
         }
         if (c.got == 0 && c.unreadable > 0) throw RepException("The band answered in a way this version can't read. Its software may have been updated.")
         if (parts > 0) progress(plan.size / parts.toFloat())
-        val steps = if (clockUnset || !all) null else stepsNow()
+        val total = if (clockUnset || !all) null else stepsNow()
+        val behind = total != null && raw.yesterdays(total); val steps = total.takeIf { !behind }
         progress(1f)
         // Without a single answer the readings are as old as before.
         if (plan.isEmpty() || c.got + c.empty > 0) raw.markRead(); if (steps != null || received[today].orEmpty().any { it == RepProtocol.M_ACTIVITY || it == RepProtocol.M_HR }) raw.markSteps()
-        RepReport(info, listed.groupBy({ it.first }, { it.second }), received, clockUnset, found, steps).also { why = RepLog.Why.DONE }
+        RepReport(info, listed.groupBy({ it.first }, { it.second }), received, clockUnset, found, steps, behind).also { why = RepLog.Why.DONE }
     } } catch (e: RepBusy) { why = RepLog.Why.BUSY; throw e } catch (e: RepException) { why = RepLog.Why.FAILED; throw e }
     finally { RepLog.add(context, RepLog.What.READ_END, "why" to why, "asked" to c.asked, "got" to c.got, "empty" to c.empty, "silent" to c.silent, "merged" to c.merged, "kept" to c.kept, "unreadable" to c.unreadable, "seconds" to (System.currentTimeMillis() - began) / 1000) }
     }

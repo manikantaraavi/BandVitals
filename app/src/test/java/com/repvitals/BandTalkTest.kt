@@ -53,6 +53,12 @@ class BandTalkTest {
     @Test fun stepsFromBothHalvesAddUp() { val raw = RepRaw(c); fun s(vararg p: Pair<Int, Int>) = replyBytes(t, 0, sub(3, ByteArray(48).also { b -> p.forEach { (h, n) -> b[2 * h] = (n shr 8).toByte(); b[2 * h + 1] = n.toByte() } }) + int(9, p.sumOf { it.second }.toLong()))
         raw.save(t, 0, s(8 to 3000, 9 to 2000)); raw.save(t, 0, s(18 to 3000)); assertEquals(8000.0, RepProtocol.daily(raw.load(t), null).getValue(t).getValue(Metric.STEPS), 0.0)
         raw.save(t, 0, s(18 to 3000, 19 to 2500)); assertEquals(10500.0, RepProtocol.daily(raw.load(t), null).getValue(t).getValue(Metric.STEPS), 0.0) }
+    @Test fun aTotalThatCarriesOnFromYesterdayIsNotToday() {
+        fun walked(d: LocalDate, n: Int) = replyBytes(d, 0, sub(3, ByteArray(48).also { b -> b[16] = (n shr 8).toByte(); b[17] = n.toByte() }) + int(9, n.toLong()))
+        val raw = RepRaw(c); val y = t.minusDays(1); RepRaw.behind = null; assertEquals("nothing to compare with", 1234, sync().stepsToday)
+        raw.save(y, 0, walked(y, 1200)); val r = sync(); assertNull(r.stepsToday); assertTrue(r.clockBehind); assertTrue("still so as the total grows", raw.yesterdays(5000))
+        raw.save(t, 0, walked(t, 1000)); val ok = sync(); assertEquals("today has its own record", 1234, ok.stepsToday); assertFalse(ok.clockBehind)
+    }
     @Test fun aSilentBandIsGivenUpOn() { FakeGatt.answer = { q -> if (kind(q) == 113) emptyList() else good(q) }; assertTrue(runCatching { RepBand(c).read() }.exceptionOrNull() is RepException); assertEquals(4, series().size) }
     @Test fun aRecordInANewShapeIsNotNothing() { val odd = int(1, 113) + sub(9, sub(6, sub(1, sub(1, sub(1, "2026-12-26".toByteArray())) + int(2, 2)) + sub(3, ByteArray(2880) { 60 })))
         FakeGatt.answer = { q -> if (kind(q) == 113) listOf(odd) else good(q) }; assertTrue(runCatching { RepBand(c).read() }.exceptionOrNull() is RepException); assertTrue(RepLog.lines(c).last().contains("unreadable=7")); assertNull(RepRaw(c).lastRead()) }

@@ -299,6 +299,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 RepJob.schedule(getApplication())
                 if (!quiet) message = when {
                     r.clockUnset -> "The band's clock isn't set. Open NoiseFit once, then try again."
+                    r.clockBehind -> "The band's clock may be a day behind, so its steps weren't counted for today. Open NoiseFit once, then try again."
                     r.received.isEmpty() -> "Connected, but the band has no stored readings right now"
                     else -> "Band readings updated"
                 }
@@ -361,6 +362,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (steps == null || steps <= 0 || saved.profile == null || clock.toSecondOfDay() !in 120..86_340) return
         val now = System.currentTimeMillis(); val today = LocalDate.now()
         val changed = saved.band[today]?.get(Metric.STEPS)?.let { steps > it } ?: true
+        if (changed && repRaw.yesterdays(steps, today)) return
         // An unchanged total says nothing new: the band may be off, and then the phone's steps since it last moved do count.
         if (changed) repRaw.markSteps()
         if (changed) update(saved.with(mapOf(today to mapOf(Metric.STEPS to steps.toDouble())), PhoneDays(emptyMap(), emptyMap()), false))
