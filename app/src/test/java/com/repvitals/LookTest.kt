@@ -56,13 +56,17 @@ class DayLightTest : DayOfTest("LIGHT", "light")
 /** Today in the morning and in the evening. All readings are made up. */
 abstract class DayOfTest(private val mode: String, private val name: String) : ScreenTest() {
     @After fun clock() { DayMood.now = { LocalTime.now() } }
-    private fun at(h: Int, check: (ActivityScenario<MainActivity>) -> Unit) {
+    private fun at(h: Int, change: (Context) -> Unit = {}, check: (ActivityScenario<MainActivity>) -> Unit) {
         DayMood.now = { LocalTime.of(h, 30) }
-        val c = ApplicationProvider.getApplicationContext<Context>(); c.getSharedPreferences("look", 0).edit().putString("mode", mode).putBoolean("toured", true).commit(); fillDays(c); RepRaw(c).saveBattery(RepProtocol.Battery(82, 0)); lateinit var vm: MainViewModel
+        val c = ApplicationProvider.getApplicationContext<Context>(); c.getSharedPreferences("look", 0).edit().putString("mode", mode).putBoolean("toured", true).commit(); fillDays(c); change(c); RepRaw(c).saveBattery(RepProtocol.Battery(82, 0)); lateinit var vm: MainViewModel
         ActivityScenario.launch(MainActivity::class.java).use { s -> s.onActivity { vm = androidx.lifecycle.ViewModelProvider(it)[MainViewModel::class.java] }; rule.waitForIdle()
             rule.waitUntil(20_000) { org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle(); vm.battery != null }; check(s) }
     }
     private fun top(vararg text: String) = text.flatMap { rule.onAllNodesWithText(it).fetchSemanticsNodes() }.minOf { it.positionInRoot.y }
     @Test fun morning() = at(9) { s -> assertTrue("recovery comes first", top("Recovery") < top("Effort")); s.shot("day-morning-$name") }
+    /** A short night with a high resting pulse. */
+    private fun worn(c: Context) { val t = java.time.LocalDate.now(); val s = Store(c).open().saved
+        Store(c).save(s.copy(history = s.history + (t to s.history.getValue(t) + mapOf(Metric.SLEEP to 4.2, Metric.WAKE to s.history.getValue(t).getValue(Metric.BED) + 4.6, Metric.RHR to 74.0, Metric.HRV to 28.0, Metric.RESP to 17.5)))) }
+    @Test fun lowDay() = at(9, ::worn) { s -> s.shot("day-low-$name"); rule.onNodeWithText("Take it easy").assertExists(); rule.onNodeWithText("Take it easier").assertExists() }
     @Test fun evening() = at(20) { s -> assertTrue("what is left comes first", top("Your evening", "Time to slow down").let { it < top("Effort") && it < top("Recovery") }); s.shot("day-evening-$name") }
 }
