@@ -173,11 +173,15 @@ fun Line(left: String, right: String, sub: String? = null, mark: Color? = null) 
 @Composable
 private fun Pill(text: String, enabled: Boolean, lit: Boolean, click: () -> Unit) {
     val touch = remember { MutableInteractionSource() }; val down by touch.collectIsPressedAsState()
-    val skin = when { !enabled -> Modifier.clip(CircleShape).background(PanelLow).border(1.dp, Rule, CircleShape); lit -> Modifier.clip(CircleShape).background(if (down) Color(skin.signalDown) else Signal); else -> Modifier.clip(CircleShape).background(Ink.copy(if (down) .16f else .10f)) }
+    val skin = when { !enabled -> Modifier.clip(CircleShape).background(PanelLow).border(1.dp, Rule, CircleShape); lit -> Modifier.clip(CircleShape).background(if (down) Color(skin.signalDown) else Signal).gloss(if (skin.light) .20f else .45f); else -> Modifier.clip(CircleShape).background(Ink.copy(if (down) .16f else .10f)).gloss(if (skin.light) .35f else .12f) }
     Box(skin.heightIn(min = 52.dp).clickable(touch, LocalIndication.current, enabled, role = Role.Button, onClick = click).padding(horizontal = 24.dp, vertical = 13.dp), Alignment.Center) {
         Text(text, style = body(16, if (!enabled) Muted else if (lit) SignalInk else Ink, 600))
     }
 }
+/** Light on the upper half and along the edge, as on something polished. The words sit below it. */
+private fun Modifier.gloss(k: Float) = drawBehind {
+    drawRect(Brush.verticalGradient(listOf(Color.White.copy(k), Color.Transparent), 0f, size.height * .5f), size = Size(size.width, size.height * .5f))
+}.border(1.dp, Brush.verticalGradient(listOf(Color.White.copy((k * 1.6f).coerceAtMost(1f)), Color.White.copy(k * .2f))), CircleShape)
 @Composable fun MainButton(text: String, enabled: Boolean = true, click: () -> Unit) = Pill(text, enabled, true, click)
 @Composable fun QuietButton(text: String, enabled: Boolean = true, click: () -> Unit) = Pill(text, enabled, false, click)
 

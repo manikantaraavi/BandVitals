@@ -62,13 +62,19 @@ import kotlin.math.abs
 
 private val STEP_GOAL get() = Goals.steps.toDouble()
 
-private class Status(val word: String, val advice: String)
+private class Status(val word: String, val advice: String, val easy: Boolean = false)
 /** An average day scores about 60, so the middle must not read like a warning. */
 private fun status(v: Int?) = when {
     v == null -> Status("No score yet", "")
     v >= 67 -> Status("Ready", "Your body looks ready for a harder day.")
     v >= 34 -> Status("Normal for you", "Train as planned.")
-    else -> Status("Take it easier", "Keep today light if you can.")
+    else -> Status("Take it easier", "Keep today light if you can.", true)
+}
+/** Several readings leaning towards strain outrank a good score, so the page never says two things. */
+private fun saying(vm: MainViewModel, p: Profile, date: LocalDate, recovery: Int?): Status {
+    val days = vm.days
+    return if (recovery != null && recovery >= 34 && Insights.shortNight(days[date].orEmpty(), p.sleepNeedH) && !vm.cut(date)) Status("Take it easier", "But you slept very little, so keep the day light.", true)
+        else if (recovery != null && Findings.together(days, date) != null) Status("Take it easier", "But several readings lean the wrong way together, so go easy.", true) else status(recovery)
 }
 
 private val TABS = listOf("Today", "Sleep", "Activity", "Trends", "Band")
@@ -92,10 +98,12 @@ private fun Screens(vm: MainViewModel) {
     if (profile != null && vm.touring) TourPages(vm) { vm.endTour() }
     LaunchedEffect(vm.goTo) { vm.goTo?.let { if (profile != null) tab = it; vm.goTo = null } }
     val wall = rememberGraphicsLayer(); val scene = rememberGraphicsLayer()
-    val (one, two) = when (if (profile == null) 0 else tab) { 0 -> Tone.RECOVERY to Tone.NIGHT; 1 -> Tone.NIGHT to Tone.HEART; 2 -> Tone.MOVE to Tone.HEART; 3 -> Tone.HEART to Tone.NIGHT; else -> Tone.NIGHT to Tone.RECOVERY }
+    val evening = vm.date == vm.today && DayMood.evening()
+    val mood = remember(vm.days, vm.pulse, vm.date, profile, evening, vm.dayLog.data, vm.journal.days) { if (profile == null) Mood.STEADY else Scoring.recovery(vm.days, vm.date, profile.sleepNeedH)?.value.let { DayMood.of(it, it != null && (saying(vm, profile, vm.date, it).easy || Coach.unwell(vm.dayLog, vm.journal, vm.date)), evening) } }
+    val (one, two, top) = when (if (profile == null) 0 else tab) { 0 -> DayMood.lights(mood); 1 -> Triple(Tone.NIGHT.c, Tone.HEART.c, Tone.NIGHT.c); 2 -> Triple(Tone.MOVE.c, Tone.HEART.c, Tone.MOVE.c); 3 -> Triple(Tone.HEART.c, Tone.NIGHT.c, Tone.RECOVERY.c); else -> Triple(Tone.NIGHT.c, Tone.RECOVERY.c, Tone.NIGHT.c) }
     CompositionLocalProvider(LocalWall provides wall, LocalScene provides scene) { Scaffold(containerColor = Paper, snackbarHost = { SnackbarHost(snack) { News(it.visuals.message) } }, bottomBar = { if (profile != null) NavBar(tab) { if (it == 4) vm.page = null; tab = it } }) { pad ->
         Box(Modifier.fillMaxSize().seenBy(scene)) {
-        Wall(one.c, two.c, Modifier.seenBy(wall))
+        Wall(one, two, top, Modifier.seenBy(wall))
         // Each tab keeps its place, and one fades into the next.
         val places = rememberSaveableStateHolder()
         // After "Delete all data" the first page must not remember what you once typed into it.
@@ -122,7 +130,7 @@ private fun Screens(vm: MainViewModel) {
         } }
         vm.waiting?.let { w -> Question("Restore this backup?", "It was saved ${w.info.made?.let { "on ${it.format(DAY)}" } ?: "earlier"} and holds ${w.info.days} days. It takes the place of what is in the app now." + if (profile != null) " You can undo this afterwards." else "", "Restore", "Cancel", { vm.waiting = null }) { vm.restoreBackup() } }
         // The page fades away under the dock, so no half words show below it.
-        if (profile != null) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(pad.calculateBottomPadding()).background(Brush.verticalGradient(0f to Paper.copy(0f), .55f to Paper.copy(.80f), 1f to Paper)))
+        if (profile != null) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(pad.calculateBottomPadding()).background(Brush.verticalGradient(0f to Paper.copy(0f), .55f to Paper.copy(.50f), 1f to Paper.copy(.92f))))
         }
     } }
 }
@@ -197,21 +205,21 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
     }
     val scores = remember(days, date, p) { (30L downTo 0L).map { date.minusDays(it) }.associateWith { Scoring.recovery(days, it, p.sleepNeedH) } }
     val recovery = scores[date]
-    // Several readings leaning towards strain outrank a good score, so the page never says two things.
-    val st = if (recovery != null && recovery.value >= 34 && Insights.shortNight(day, p.sleepNeedH) && !vm.cut(date)) Status("Take it easier", "But you slept very little, so keep the day light.") else if (recovery != null && Findings.together(days, date) != null) Status("Take it easier", "But several readings lean the wrong way together, so go easy.") else status(recovery?.value)
+    val st = saying(vm, p, date, recovery?.value)
+    val evening = date == today && DayMood.evening(); val unwell = Coach.unwell(vm.dayLog, vm.journal, date); val mood = DayMood.of(recovery?.value, st.easy || unwell, false)
     val sleep = Scoring.sleep(days, date, p.sleepNeedH); val effort = Scoring.effort(day)
     val target = Insights.effortTarget(days, p, date, recovery?.value)
 
     DayTitle(vm, null, if (date == today && vm.battery == null) vm.lastRead?.let { "Band read ${ago(it)}" + if (vm.bluetoothOn) "" else ". Bluetooth is off" } else null)
     vm.battery?.takeIf { date == today && it.percent <= 20 && it.charge != 1 && it.charge != 3 }?.let { Panel { Text("Charge your band", style = body(17, Bad, 600)); Note("Its battery is at ${it.percent}%, so it may not last the night.") } }
     if (vm.repStep != null) Syncing(vm.repStep!!, vm.repProgress) else if (vm.syncing) Busy()
-    RingingCard(); UpdateNews(vm); if (date == today) BandTop(vm) { open(4) }; if (date == today) { TourCard(vm); BackupReminder(vm) }
+    RingingCard(); UpdateNews(vm); if (date == today) BandTop(vm, DayMood.lights(if (evening) Mood.EVENING else mood).third) { open(4) }; if (date == today) { TourCard(vm); BackupReminder(vm) }
     if (days.isEmpty() && !vm.syncing) Panel("No readings yet") {
         Note("Read your Noise REP directly, or type in the numbers you see in NoiseFit.")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { MainButton("Connect") { open(4) }; QuietButton("Enter by hand") { editing = true } }
     }
 
-    Panel {
+    @Composable fun score() = Panel {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), itemVerticalAlignment = Alignment.Bottom) {
             if (recovery != null) LiquidScore(recovery.value, 116, "Recovery ${recovery.value}")
             Column(Modifier.padding(bottom = if (recovery != null) 18.dp else 0.dp)) { Text("Recovery", style = body(16, Muted, 500)); Text(st.word, style = display(26, if (recovery != null && recovery.value < 34) Bad else Ink, 500)) }
@@ -236,7 +244,14 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
             }
         }
     }
-    Panel { DayFigures(vm, p, date, day, sleep, effort, target, open); PhoneStepsButton(vm) }
+    @Composable fun figures() = Panel { DayFigures(vm, p, date, day, sleep, effort, target, open); PhoneStepsButton(vm) }
+    // In the evening the page turns to what is left; the score of the morning moves down.
+    if (evening && days.isNotEmpty()) {
+        val context = LocalContext.current; val bed = remember(days, p, date) { Insights.tonight(days, p.sleepNeedH, date).bed }
+        val remind = bed?.minus(.75)?.takeIf { Nudge.on(context, Nudge.Kind.WIND) && Coach.allowed(context) && !Insights.tooLate(it, DayMood.now()) }
+        key("evening") { EveningCard(bed, remind, day[Metric.STEPS], STEP_GOAL) }; key("figures") { figures() }; key("score") { score() }
+    } else { key("score") { score() }; key("figures") { figures() }
+        if (recovery != null && !vm.cut(date)) DayMood.headline(mood, day[Metric.SLEEP]?.plus(day[Metric.NAP] ?: 0.0), p.sleepNeedH, unwell)?.let { HeadlineCard(it) } }
     if (date == today && vm.repLive) Panel(edge = Modifier.beat(vm.trace.lastOrNull()?.takeIf { vm.repPulse != PulseCheck.State.STUCK })) { Column(Modifier.press(bleed = 10) { open(2) }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val stuck = vm.repPulse == PulseCheck.State.STUCK
         Line(if (stuck) "Last heart rate" else "Heart rate now", vm.repBpm?.let { "$it bpm" } ?: "–", vm.pulseWords)
@@ -430,9 +445,11 @@ private fun DayFigures(vm: MainViewModel, p: Profile, date: LocalDate, day: Map<
     if (LocalDensity.current.fontScale * 400 / androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp > 1.25f) Column {
         Level("Sleep", slept, sleep?.value?.toString(), go(1)); Level("Effort", worked, effort?.value?.toString(), go(2)); Level("Steps", walked, total?.let(::steps), go(2))
     } else Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(16.dp)) {
-        Gauge("Sleep", sleep?.value?.toString(), slept, sleep?.value?.div(100f), Tone.NIGHT, Modifier.weight(1f), go(1))
-        Gauge("Effort", effort?.value?.toString(), worked, effort?.value?.div(100f), Tone.MOVE, Modifier.weight(1f), go(2))
-        Gauge("Steps", total?.let(::steps), walked, total?.let { (it / STEP_GOAL).toFloat() }, Tone.MOVE, Modifier.weight(1f), go(2))
+        val week = (6L downTo 0L).map { date.minusDays(it) }
+        val slepts = remember(vm.days, p, date) { week.map { Scoring.sleep(vm.days, it, p.sleepNeedH)?.value?.toDouble() } }; val efforts = remember(vm.days, date) { week.map { Scoring.effort(vm.days[it].orEmpty())?.value?.toDouble() } }
+        Gauge("Sleep", sleep?.value?.toString(), slept, sleep?.value?.div(100f), Tone.NIGHT, Modifier.weight(1f), slepts, false, go(1))
+        Gauge("Effort", effort?.value?.toString(), worked, effort?.value?.div(100f), Tone.MOVE, Modifier.weight(1f), efforts, now, go(2))
+        Gauge("Steps", total?.let(::steps), walked, total?.let { (it / STEP_GOAL).toFloat() }, Tone.RECOVERY, Modifier.weight(1f), week.map { vm.days[it]?.get(Metric.STEPS) }, now, go(2))
     }
 }
 
@@ -896,10 +913,10 @@ private fun BandMenu(vm: MainViewModel, p: Profile) {
 
 /** The band on top of Today: its light beats with your pulse while the heart rate is live. */
 @Composable
-private fun BandTop(vm: MainViewModel, open: () -> Unit) {
+private fun BandTop(vm: MainViewModel, light: Color, open: () -> Unit) {
     val b = vm.battery ?: return; val low = b.percent <= 20 && b.charge != 1 && b.charge != 3
     BandHero(b.percent, when { b.charge == 1 -> "Charging"; b.charge == 3 -> "Full"; else -> leftNow(vm, b)?.let { d -> if (d <= 0) "May be empty by now" else if (d < 1) "Less than a day left" else "About ${d.f(if (d < 3) 1 else 0)} days left" } },
-        if (!vm.bluetoothOn) "Bluetooth is off" else vm.lastRead?.let { "Read ${ago(it)}" }, vm.repBpm.takeIf { vm.repLive && vm.repPulse != PulseCheck.State.STUCK }, low, open)
+        if (!vm.bluetoothOn) "Bluetooth is off" else vm.lastRead?.let { "Read ${ago(it)}" }, vm.repBpm.takeIf { vm.repLive && vm.repPulse != PulseCheck.State.STUCK }, low, light, open)
 }
 
 @Composable

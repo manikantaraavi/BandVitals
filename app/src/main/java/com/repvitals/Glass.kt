@@ -40,7 +40,13 @@ fun Modifier.seenBy(layer: GraphicsLayer): Modifier = drawWithContent {
     drawLayer(layer)
 }
 
-private fun glassTint(floating: Boolean) = if (skin.light) Color.White.copy(if (floating) .84f else .72f) else PanelLow.copy(if (floating) .84f else .70f)
+/** How much of the glass is tint, and how strong the light behind it is. LookTest checks that the smallest words stay readable with these. */
+internal fun tintOf(light: Boolean, floating: Boolean) = if (light) (if (floating) .74f else .58f) else (if (floating) .66f else .50f)
+internal const val WASH = .30f
+internal const val RIBBON = .38f
+internal const val VIVID = 1.5f
+private fun glassTint(floating: Boolean) = (if (skin.light) Color.White else PanelLow).copy(tintOf(skin.light, floating))
+private val vivid = android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply { setSaturation(VIVID) })
 
 /**
  * Clear glass: what is behind it, softened and bent at the rim, a tint that keeps words readable, and light along the edge.
@@ -54,19 +60,23 @@ fun Modifier.glass(corner: Dp, floating: Boolean = false): Modifier {
     val lens = remember { if (Build.VERSION.SDK_INT >= 33) Lens() else null }
     val tint = glassTint(floating); val clear = behind != null && Build.VERSION.SDK_INT >= 31
     val soft = if (floating) 12f else 5f
-    val rim = if (skin.light) listOf(Color.White, Color.White.copy(.35f), Color(0x33171411)) else listOf(Color.White.copy(.42f), Color.White.copy(.06f), Color.White.copy(.20f))
+    val rim = if (skin.light) listOf(Color.White, Color.White.copy(.35f), Color(0x33171411)) else listOf(Color.White.copy(.58f), Color.White.copy(.10f), Color.White.copy(.30f))
     return onGloballyPositioned { at = it.positionInRoot() }.clip(shape).drawBehind {
         val real = clear && drawContext.canvas.nativeCanvas.isHardwareAccelerated
         // Panels scrolled off the screen cost nothing.
         if (real && Build.VERSION.SDK_INT >= 31 && behind != null && at.y < behind.size.height && at.y + size.height > 0) {
-            pane.renderEffect = (if (lens != null && Build.VERSION.SDK_INT >= 33) lens.effect(size, px, density, soft)
+            pane.renderEffect = RenderEffect.createColorFilterEffect(vivid, if (lens != null && Build.VERSION.SDK_INT >= 33) lens.effect(size, px, density, soft)
                 else RenderEffect.createBlurEffect(soft * density, soft * density, Shader.TileMode.CLAMP)).asComposeRenderEffect()
             pane.record { translate(-at.x, -at.y) { drawLayer(behind) } }
             drawLayer(pane)
         }
-        drawRect(if (real) tint else tint.copy(alpha = .94f))
-        drawRect(Brush.verticalGradient(listOf(Color.White.copy(if (skin.light) .4f else .07f), Color.Transparent), endY = minOf(size.height, 90.dp.toPx())))
-    }.border(1.dp, Brush.linearGradient(rim), shape)
+        // Without a blur a panel still lets the ribbons through; what floats over words must not.
+        drawRect(if (real) tint else tint.copy(alpha = if (floating || behind == null) .94f else .80f))
+        // Gloss: light falls on the top of the pane, and a little comes back from its foot.
+        val day = skin.light; val top = minOf(size.height, 76.dp.toPx()); val foot = minOf(size.height / 2, 34.dp.toPx())
+        drawRect(Brush.verticalGradient(0f to Color.White.copy(if (day) .60f else .17f), .35f to Color.White.copy(if (day) .28f else .06f), 1f to Color.Transparent, endY = top), size = Size(size.width, top))
+        drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.White.copy(if (day) .35f else .06f)), size.height - foot, size.height), Offset(0f, size.height - foot), Size(size.width, foot))
+    }.border(1.2.dp, Brush.linearGradient(rim), shape)
 }
 
 /** The rim of a thick pane: near the edge you see further inwards, a little further for red than for blue. */
@@ -106,19 +116,20 @@ private class Lens {
 }
 
 /**
- * Ribbons of light in the colours of the open tab. They stand still and stay faint: with these strengths the smallest words on
- * glass keep a contrast of at least 4.5 to 1. Titles sit above them on plain paper.
+ * Ribbons of light in the colours of the open tab, and on Today of the day itself. They stand still. With these strengths the
+ * smallest words on glass keep a contrast of at least 4.5 to 1. [top] is weaker, as words lie on it without glass.
  */
 @Composable
-fun Wall(one: Color, two: Color, modifier: Modifier = Modifier) {
-    val a by animateColorAsState(one, tween(420)); val b by animateColorAsState(two, tween(420)); val paper = Paper
+fun Wall(one: Color, two: Color, top: Color, modifier: Modifier = Modifier) {
+    val a by animateColorAsState(one, tween(420)); val b by animateColorAsState(two, tween(420)); val u by animateColorAsState(top, tween(420)); val paper = Paper
     Canvas(modifier.fillMaxSize()) {
         drawRect(paper)
         val w = size.width; val h = size.height
         fun wash(c: Color, x: Float, y: Float, r: Float, k: Float) = drawCircle(Brush.radialGradient(listOf(c.copy(k), c.copy(0f)), Offset(w * x, h * y), w * r), w * r, Offset(w * x, h * y))
-        wash(a, .95f, .62f, 1f, .10f); wash(b, .05f, .95f, .9f, .10f)
-        ribbon(a, .32f) { t, s -> Offset(w * (-.1f + 1.2f * t), h * (.60f + .11f * kotlin.math.sin(t * 5.2f + s * 1.1f) + s * .10f * (.35f + t))) }
-        ribbon(b, .28f) { t, s -> Offset(w * (-.1f + 1.2f * t), h * (.86f - .10f * kotlin.math.sin(t * 4.1f + .8f + s * .9f) + s * .09f * (1.25f - t))) }
+        wash(u, 1f, .08f, .85f, WASH * .85f); wash(a, 1f, .58f, 1f, WASH); wash(b, 0f, .94f, 1f, WASH)
+        ribbon(u, RIBBON * .7f) { t, s -> Offset(w * (-.1f + 1.2f * t), h * (.33f - .29f * t + .035f * kotlin.math.sin(t * 5f + s * .8f) + s * .10f * (.12f + t))) }
+        ribbon(a, RIBBON) { t, s -> Offset(w * (-.1f + 1.2f * t), h * (.60f + .11f * kotlin.math.sin(t * 5.2f + s * 1.1f) + s * .10f * (.35f + t))) }
+        ribbon(b, RIBBON) { t, s -> Offset(w * (-.1f + 1.2f * t), h * (.86f - .10f * kotlin.math.sin(t * 4.1f + .8f + s * .9f) + s * .09f * (1.25f - t))) }
     }
 }
 

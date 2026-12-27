@@ -7,6 +7,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -19,17 +20,19 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-/** The band's battery beside a drawing of the band. [bpm] is only given while the heart rate is live. */
+/** The band on the open page, lit from behind, with its battery beside it. [bpm] is only given while the heart rate is live. */
 @Composable
-internal fun BandHero(percent: Int, left: String?, read: String?, bpm: Int?, low: Boolean, open: () -> Unit) = Panel {
-    Row(Modifier.fillMaxWidth().press(bleed = 10, label = "Open the Band tab", click = open), verticalAlignment = Alignment.CenterVertically) {
+internal fun BandHero(percent: Int, left: String?, read: String?, bpm: Int?, low: Boolean, light: Color, open: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(start = 4.dp).press(bleed = 10, label = "Open the Band tab", click = open), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
-            Text("Band battery", style = body(16, Muted, 500))
+            Text("Band battery", style = body(16, Soft, 500))
             Text("$percent%", style = display(44, if (low) Bad else Ink))
             left?.let { Text(it, style = body(15, Soft)) }
-            read?.let { Text(it, style = body(14, Muted)) }
+            read?.let { Text(it, style = body(14, Soft)) }
         }
-        BandPicture(bpm, low, Modifier.width(176.dp).height(124.dp))
+        BandPicture(bpm, low, Modifier.width(204.dp).height(150.dp).drawBehind {
+            val c = Offset(size.width / 2, size.height * .5f); val r = size.width * .62f
+            drawCircle(Brush.radialGradient(listOf((if (skin.light) Color.White else light).copy(if (skin.light) .85f else .42f), Color.Transparent), c, r), r, c) })
     }
 }
 

@@ -22,7 +22,7 @@ class BandHeroTest {
     @get:Rule val rule = androidx.compose.ui.test.junit4.createAndroidComposeRule<androidx.activity.ComponentActivity>()
     @Test fun theBandShowsItsBattery() {
         var opened = 0
-        rule.setContent { Column { listOf(false, true).forEach { light -> Look(light) { Column(Modifier.testTag("all$light").padding(12.dp), Arrangement.spacedBy(12.dp)) { BandHero(82, "About 6 days left", "Read 5 min ago", null, false) { opened++ }; if (!light) BandHero(14, "Less than a day left", "Read 2 h ago", null, true) {} } } } } }
+        rule.setContent { Column { listOf(false, true).forEach { light -> Look(light) { Column(Modifier.testTag("all$light").padding(12.dp), Arrangement.spacedBy(12.dp)) { BandHero(82, "About 6 days left", "Read 5 min ago", null, false, Tone.MOVE.c) { opened++ }; if (!light) BandHero(14, "Less than a day left", "Read 2 h ago", null, true, Tone.MOVE.c) {} } } } } }
         rule.waitForIdle(); rule.onAllNodesWithText("82%").onFirst().assertExists(); rule.onNodeWithText("14%").assertExists()
         rule.onAllNodesWithText("82%").onFirst().performClick(); rule.waitForIdle(); org.junit.Assert.assertEquals(1, opened); shot("b1-band", rule.onNodeWithTag("allfalse"))
     }

@@ -173,6 +173,14 @@ fun BatteryChart(points: List<Pair<java.time.LocalDateTime, Int>>, days: Long = 
 
 private fun round(l: Float, t: Float, w: Float, h: Float, r: Float) = Path().apply { addRoundRect(RoundRect(Rect(Offset(l, t), Size(w, h)), CornerRadius(r))) }
 
+/** A polished, lit bar: its own colour glows round it and light lies along its top. */
+private fun DrawScope.lit(at: Offset, s: Size, brush: Brush, color: Color) {
+    val r = CornerRadius(s.height / 2)
+    drawIntoCanvas { it.nativeCanvas.drawRoundRect(at.x, at.y, at.x + s.width, at.y + s.height, r.x, r.x, android.graphics.Paint().apply { isAntiAlias = true; this.color = color.toArgb(); setShadowLayer(9.dp.toPx(), 0f, 0f, color.copy(alpha = if (skin.light) .3f else .7f).toArgb()) }) }
+    drawRoundRect(brush, at, s, r); shine(at, s, r)
+}
+private fun DrawScope.shine(at: Offset, s: Size, r: CornerRadius) = drawRoundRect(Brush.verticalGradient(listOf(Color.White.copy(if (skin.light) .38f else .42f), Color.Transparent), at.y, at.y + s.height * .6f), at, s, r)
+
 /** The metal cap that marks today's value, with a lit index line. */
 private fun DrawScope.cap(x: Float, y: Float, color: Color, upright: Boolean = true) {
     val w = (if (upright) 16 else 30).dp.toPx(); val h = (if (upright) 34 else 14).dp.toPx(); val o = Offset(x - w / 2, y - h / 2)
@@ -233,7 +241,7 @@ fun Scale(value: Int?, tone: Tone, past: List<Int> = emptyList(), target: IntRan
             if (target != null) hatch(round(x(target.first.toFloat()), y - h / 2, x(target.last.toFloat()) - x(target.first.toFloat()), h, 3.dp.toPx()), tone.c.copy(.9f))
             if (value != null) {
                 val to = x(value * grow)
-                drawRoundRect(Brush.horizontalGradient(listOf(tone.deep.copy(.5f), tone.c), 0f, to), Offset(0f, y - h / 2), Size(to, h), CornerRadius(h / 2)); cap(to, y, tone.c)
+                lit(Offset(0f, y - h / 2), Size(to, h), Brush.horizontalGradient(listOf(tone.deep, tone.c), 0f, to), tone.c); cap(to, y, tone.c)
             }
         }
         Ends("0", "50", "100")
@@ -274,14 +282,25 @@ fun LiveTrace(trace: List<Pair<Long, Int>>, height: Int = 110) {
     }
 }
 
-/** One of the day's three figures: what it is, how much, and how far along. */
+/** One of the day's three figures: what it is, how much, and the week that led to it. Until there is a week, how far along it is.
+ *  [open]: the last day still grows, so the way to it is drawn faint and doesn't look like a fall. */
 @Composable
-fun Gauge(name: String, figure: String?, line: String, part: Float?, tone: Tone, modifier: Modifier, click: (() -> Unit)?) {
+fun Gauge(name: String, figure: String?, line: String, part: Float?, tone: Tone, modifier: Modifier, week: List<Double?> = emptyList(), open: Boolean = false, click: (() -> Unit)?) {
     val grow by reveal(name)
     Column((if (click != null) modifier.press(bleed = 6, click = click) else modifier).padding(vertical = 8.dp).semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(name, style = body(15, Muted, 500))
         Text(figure ?: "–", style = display(if ((figure?.length ?: 0) > 5) 25 else 30), maxLines = 1, softWrap = false)
-        Canvas(Modifier.fillMaxWidth().height(8.dp)) {
+        if (week.count { it != null } >= 3) Canvas(Modifier.fillMaxWidth().height(30.dp)) {
+            val known = week.filterNotNull(); val lo = known.min(); val span = known.max() - lo; val pad = 5.dp.toPx()
+            fun at(i: Int) = Offset(pad + (size.width - 2 * pad) * i / (week.size - 1), if (span <= 0) size.height / 2 else pad + (1 - (week[i]!! - lo) / span).toFloat() * (size.height - 2 * pad))
+            val end = week.lastIndex; val runs = mutableListOf<MutableList<Int>>()
+            week.indices.filter { week[it] != null && !(open && it == end) }.forEach { i -> if (runs.isNotEmpty() && runs.last().last() == i - 1) runs.last() += i else runs += mutableListOf(i) }
+            clipRect(right = size.width * grow) {
+                if (open && week[end] != null && week[end - 1] != null) drawLine(tone.c.copy(.45f), at(end - 1), at(end), 2.dp.toPx(), StrokeCap.Round, PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx())))
+                runs.forEach { r -> if (r.size == 1) drawCircle(tone.c, 1.6.dp.toPx(), at(r[0])) else glow(curve(r.map(::at)), tone.c, 2.2.dp.toPx(), 7.dp.toPx()) }
+                if (week[end] != null) drawCircle(tone.c, 3.2.dp.toPx(), at(end))
+            }
+        } else Canvas(Modifier.fillMaxWidth().height(8.dp)) {
             val r = CornerRadius(size.height / 2); drawRoundRect(Sunk, cornerRadius = r); drawRoundRect(Rule, cornerRadius = r, style = Stroke(1.dp.toPx()))
             if (part != null) (size.width * part.coerceIn(0f, 1f) * grow).coerceAtLeast(size.height).let { w -> drawRoundRect(Brush.horizontalGradient(listOf(tone.weak, tone.c), 0f, w), size = Size(w, size.height), cornerRadius = r) }
         }
@@ -561,7 +580,7 @@ fun StageBar(parts: List<Triple<String, Double, Color>>) {
     Canvas(Modifier.fillMaxWidth().height(44.dp).semantics { contentDescription = parts.joinToString { "${it.first} ${hm(it.second)}" } }) {
         val gap = 3.dp.toPx(); val sum = parts.sumOf { it.second }; val room = size.width - gap * (parts.size - 1); var x = 0f
         clipRect(right = size.width * grow) { parts.forEach { (n, v, c) -> val w = (v / sum).toFloat() * room; val s = round(x, 0f, w, size.height, 5.dp.toPx())
-            if (n == "Awake") { drawPath(s, c.copy(.2f)); hatch(s, c) } else drawPath(s, c); x += w + gap } }
+            if (n == "Awake") { drawPath(s, c.copy(.2f)); hatch(s, c) } else { drawPath(s, c); shine(Offset(x, 0f), Size(w, size.height), CornerRadius(5.dp.toPx())) }; x += w + gap } }
     }
 }
 
