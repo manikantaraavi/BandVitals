@@ -483,7 +483,9 @@ object RepProtocol {
             val from = w?.second?.plusMinutes(60) ?: d.atTime(9, 0)
             val seen = wholeNaps(runs(breath.map { it.first }.filter { it >= from.minusHours(if (w == null) 1 else 0) && it < d.atTime(21, 0) }, 10), hr).filter { n -> n.start >= from && n.hours >= 1 / 3.0 && naps.none { it.meets(n) } }
             // No night at all, but hours of sleep by day: that was the day's sleep.
-            val main = if (w == null) seen.filter { it.hours >= 3 && it.start.hour < NAP_CUT }.maxByOrNull { it.hours } else null
+            // The band may have listed that sleep as a nap.
+            val main = if (w == null) (seen.filter { it.hours >= 3 && it.start.hour < NAP_CUT } + naps.filter { it.hours >= 3 && it.start.hour !in NAP_CUT..19 && nightDay(it.start, it.end) == d }).maxByOrNull { it.hours } else null
+            if (main != null) naps -= main
             if (main != null) { nights[d] = main.start to main.end; put(d, Metric.SLEEP, main.hours); put(d, Metric.BED, hour(d, main.start)); put(d, Metric.WAKE, hour(d, main.end)) }
             // In the evening it could be the start of the coming night, so it waits until that night is known to be apart.
             seen.filter { n -> n !== main && (n.start.hour < NAP_CUT || nights[d.plusDays(1)]?.first?.let { n.end <= it && (!joins(n.end, it) || doze(n.start, n.end, it)) } == true) }.forEach { naps += it }

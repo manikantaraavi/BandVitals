@@ -53,6 +53,11 @@ class BrokenNightTest {
         val n = RepProtocol.nights(RepRaw(c).load(t)).getValue(t); assertEquals(2, n.parts.size); assertNull(n.inBed)
     }
     @Test fun aSecondPartListedAsANapIsStillTheNight() { val v = day(15 to sleep(-2.0, 4.0), 16 to nap(5.0, 6.0)); one(v, 6.7); assertEquals(1.3, v.getValue(Metric.AWAKE), .01); assertFalse("no stages for one part, so none shown", Metric.DEEP in v) }
+    @Test fun aLongDaySleepListedAsANapIsTheNight() {
+        one(day(16 to nap(9.5, 15.5)), 6.0, bed = 9.5, wake = 15.5)
+        val short = day(16 to nap(13.0, 15.0)); assertEquals(2.0, short.getValue(Metric.NAP), .01); assertFalse(Metric.SLEEP in short)
+        val both = day(15 to sleep(-2.0, 6.0), 16 to nap(12.0, 16.0)); assertEquals("with a night it stays a nap", 4.0, both.getValue(Metric.NAP), .01)
+    }
     @Test fun aSecondPartSeenOnlyInBreathing() {
         one(day(15 to sleep(-2.0, 4.0), 19 to breath(t, 0.0 to 4.0, 5.0 to 6.0)), 6.7)
         one(day(15 to sleep(-2.0, 4.0), 19 to breath(t, 0.0 to 4.0, 4.5 to 6.0)), 7.2) // back asleep within the hour
