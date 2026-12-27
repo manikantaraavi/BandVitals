@@ -26,6 +26,13 @@ import java.time.LocalDate
 abstract class ScreenTest {
     @get:Rule val rule = createEmptyComposeRule()
 
+    /** The library keeps the first app it sees for as long as the process lives. On a phone there is only one; here every test has its own, and would read the files of the test before it. */
+    @org.junit.Before fun ownApp() {
+        val f = androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory::class.java
+        val kept = f.declaredFields.filter { java.lang.reflect.Modifier.isStatic(it.modifiers) && it.type == f }; check(kept.isNotEmpty()) { "The library changed: look for where it keeps the app now" }
+        kept.forEach { it.isAccessible = true; it.set(null, null) }
+    }
+
     /** The orb animates forever otherwise, and the test would never see an idle screen. */
     @org.junit.Before fun noAnimations() {
         android.provider.Settings.Global.putFloat(ApplicationProvider.getApplicationContext<android.content.Context>().contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
