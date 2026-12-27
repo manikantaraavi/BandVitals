@@ -3,14 +3,19 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 ./gradlew :app:assembleRelease -q
-from=app/build/outputs/apk/release; to=build/release; tools=$(ls -d "${ANDROID_HOME:-$LOCALAPPDATA/Android/Sdk}"/build-tools/* | tail -1)
+from=app/build/outputs/apk/release; to=build/release
+# The SDK Gradle used: local.properties first (it writes \ before : and \), then the usual places.
+sdk=""; if [ -f local.properties ]; then sdk=$(sed -n 's/^[[:space:]]*sdk\.dir[[:space:]]*=[[:space:]]*//p' local.properties | tr -d '\r' | sed 's/\\\(.\)/\1/g' | tail -1); fi
+sdk=${sdk:-${ANDROID_HOME:-${ANDROID_SDK_ROOT:-${LOCALAPPDATA:+$LOCALAPPDATA/Android/Sdk}}}}
+if [ ! -d "$sdk/build-tools" ]; then echo "No Android SDK found: set ANDROID_HOME, or sdk.dir in local.properties" >&2; exit 1; fi
+tools=$(ls -d "$sdk"/build-tools/* | sort -V | tail -1); java=java; if [ -n "${JAVA_HOME:-}" ]; then java="$JAVA_HOME/bin/java"; fi
 mkdir -p "$to"; rm -f "$to"/BandVitals-*.apk "$to"/SHA256.txt
 cp "$from/app-arm64-v8a-release.apk" "$to/BandVitals-arm64.apk"
 cp "$from/app-armeabi-v7a-release.apk" "$to/BandVitals-older-32bit.apk"
 cp "$from/app-universal-release.apk" "$to/BandVitals-universal.apk"
 version=$(tr -d '[:space:]' < version.txt); IFS=. read -r a b c <<< "$version"; code=$((a * 10000 + b * 100 + c)); aapt=$(ls "$tools"/aapt2* | head -1)
 for f in "$to"/*.apk; do
-  "$JAVA_HOME/bin/java" -jar "$tools/lib/apksigner.jar" verify "$f"
+  "$java" -jar "$tools/lib/apksigner.jar" verify "$f"
   # Read it all first, so a failing tool stops the release instead of passing the check.
   about=$("$aapt" dump badging "$f")
   # The internet is only for updates: the rule that allows GitHub alone must be in, and the library that reports usage must be out.
