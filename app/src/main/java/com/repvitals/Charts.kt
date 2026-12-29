@@ -53,7 +53,7 @@ import kotlin.math.abs
 
 /** 0 to 1 once, when first shown. Android's "remove animations" setting makes it instant. */
 @Composable
-internal fun reveal(key: Any?): State<Float> {
+private fun reveal(key: Any?): State<Float> {
     val a = remember(key) { Animatable(0f) }
     val seen = LocalSeen.current
     LaunchedEffect(key, seen) { if (seen) a.animateTo(1f, tween(600, easing = CubicBezierEasing(0f, .7f, .5f, 1f))) }

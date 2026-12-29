@@ -220,13 +220,9 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { MainButton("Connect") { open(4) }; QuietButton("Enter by hand") { editing = true } }
     }
 
-    @Composable fun score() = Panel(if (skin.dots) "Recovery" else null) {
-        if (skin.dots) {
-            val before = scores.filterKeys { it < date }.values.mapNotNull { it?.value }
-            DotDial(recovery?.value, before, null, "Recovery ${recovery?.value ?: "not available"} out of 100, with your last ${before.size} scores marked", Modifier.align(Alignment.CenterHorizontally)) { Inside(recovery?.value?.toString() ?: "–", 88, "of 100", if (recovery != null && recovery.value < 34) Bad else Ink) }
-            Text(st.word, style = display(26, if (recovery != null && recovery.value < 34) Bad else Ink, 500))
-        } else FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), itemVerticalAlignment = Alignment.Bottom) {
-            if (recovery != null) LiquidScore(recovery.value, 116, "Recovery ${recovery.value}")
+    @Composable fun score() = Panel {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), itemVerticalAlignment = Alignment.Bottom) {
+            if (recovery != null) LiquidScore(recovery.value, if (skin.dots) 96 else 116, "Recovery ${recovery.value}")
             Column(Modifier.padding(bottom = if (recovery != null) 18.dp else 0.dp)) { Text("Recovery", style = body(16, Muted, 500)); Text(st.word, style = display(26, if (recovery != null && recovery.value < 34) Bad else Ink, 500, dots = false)) }
         }
         val missing = Scoring.baselineMissing(days, date)
@@ -238,8 +234,8 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
         }, style = body(18, Soft))
         val past = scores.filterKeys { it < date }.values.mapNotNull { it?.value }
         if (recovery != null || past.isNotEmpty()) {
-            if (!skin.dots) Scale(recovery?.value, Tone.RECOVERY, past, spoken = "Recovery scale, 0 to 100, with your last ${past.size} scores marked")
-            Note((if (past.isNotEmpty()) "${if (skin.dots) "The small dots outside" else "Thin marks"} are your last ${past.size} days." else "") + (recovery?.note?.let { " " + it.replaceFirstChar(Char::uppercase) + "." } ?: ""), Muted)
+            Scale(recovery?.value, Tone.RECOVERY, past, spoken = "Recovery scale, 0 to 100, with your last ${past.size} scores marked")
+            Note((if (past.isNotEmpty()) "Thin marks are your last ${past.size} days." else "") + (recovery?.note?.let { " " + it.replaceFirstChar(Char::uppercase) + "." } ?: ""), Muted)
         }
         if (recovery != null) {
             var why by remember(date) { mutableStateOf(false) }
@@ -249,7 +245,7 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
             }
         }
     }
-    @Composable fun figures() = if (skin.dots) Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { DayFigures(vm, p, date, day, sleep, effort, target, open); PhoneStepsButton(vm, true) } else Panel { DayFigures(vm, p, date, day, sleep, effort, target, open); PhoneStepsButton(vm) }
+    @Composable fun figures() = Panel { DayFigures(vm, p, date, day, sleep, effort, target, open); PhoneStepsButton(vm) }
     // In the evening the page turns to what is left; the score of the morning moves down.
     if (evening && days.isNotEmpty()) {
         val context = LocalContext.current; val bed = remember(days, p, date) { Insights.tonight(days, p.sleepNeedH, date).bed }
@@ -447,15 +443,8 @@ private fun DayFigures(vm: MainViewModel, p: Profile, date: LocalDate, day: Map<
     val walked = stepsLine(vm, date, total)
     fun go(i: Int): (() -> Unit)? = if (now) ({ open(i) }) else null
     // Three beside each other need room: large letters or a narrow phone get a list.
-    if (LocalDensity.current.fontScale * 400 / androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp > 1.25f) Column(if (skin.dots) Modifier.fillMaxWidth().glass(28.dp).padding(20.dp) else Modifier) {
+    if (LocalDensity.current.fontScale * 400 / androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp > 1.25f) Column {
         Level("Sleep", slept, sleep?.value?.toString(), go(1)); Level("Effort", worked, effort?.value?.toString(), go(2)); Level("Steps", walked, total?.let(::steps), go(2))
-    } else if (skin.dots) {
-        val week = (6L downTo 0L).map { date.minusDays(it) }
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), Arrangement.spacedBy(12.dp)) {
-                DialTile("Sleep", sleep?.value, slept, Modifier.weight(1f), go(1)); DialTile("Effort", effort?.value, worked, Modifier.weight(1f), go(2)) }
-            WeekTile("Steps", total?.let(::steps), walked, week.map { it to vm.days[it]?.get(Metric.STEPS) }, STEP_GOAL, go(2))
-        }
     } else Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(16.dp)) {
         val week = (6L downTo 0L).map { date.minusDays(it) }
         val slepts = remember(vm.days, p, date) { week.map { Scoring.sleep(vm.days, it, p.sleepNeedH)?.value?.toDouble() } }; val efforts = remember(vm.days, date) { week.map { Scoring.effort(vm.days[it].orEmpty())?.value?.toDouble() } }
@@ -499,10 +488,10 @@ internal fun NotificationButton(vm: MainViewModel) {
 }
 
 @Composable
-private fun PhoneStepsButton(vm: MainViewModel, card: Boolean = false) {
+private fun PhoneStepsButton(vm: MainViewModel) {
     var allowed by remember { mutableStateOf(vm.phoneStepsAllowed) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> allowed = ok; if (ok) vm.phoneStepsGranted() else vm.message = "Without this, steps are missed when the band is off" }
-    if (!allowed && Build.VERSION.SDK_INT >= 29) Column((if (card) Modifier.fillMaxWidth().glass(28.dp).padding(20.dp) else Modifier), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    if (!allowed && Build.VERSION.SDK_INT >= 29) Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Note("Let the phone fill in steps for times you forget the band.")
         QuietButton("Allow phone steps") { ask.launch(Manifest.permission.ACTIVITY_RECOGNITION) }
     }
@@ -574,13 +563,12 @@ private fun SleepScreen(vm: MainViewModel, p: Profile) {
     Panel {
         val night = if (date == now) "Last night" else "Night before ${date.format(DAY)}"
         Text(if (nap != null) "Total sleep, with your nap" else night, style = body(16, Muted, 500))
-        val nights = (1L..30L).mapNotNull { Scoring.sleep(days, date.minusDays(it), p.sleepNeedH)?.value }
-        if (skin.dots) DotDial(score?.value, nights, null, "Slept ${hm(slept + (nap ?: 0.0))}. Sleep score ${score?.value ?: "not available"} out of 100, with your last 30 nights marked", Modifier.align(Alignment.CenterHorizontally)) { Inside(hm(slept + (nap ?: 0.0)), 58, score?.value?.let { "score $it" } ?: "no score") } else Figure(hm(slept + (nap ?: 0.0)), 64)
+        Figure(hm(slept + (nap ?: 0.0)), 64)
         if (nap != null) { Line(night, hm(slept)); Line("Nap", hm(nap)) }
         Note((if (Metric.BED in day && Metric.WAKE in day) "${clock(day.getValue(Metric.BED))} to ${clock(day.getValue(Metric.WAKE))}. " else "") + "Your need is ${hm(p.sleepNeedH)}.")
         vm.extras.nights[date]?.parts?.takeIf { it.size > 1 && Metric.SLEEP !in vm.saved.manual[date].orEmpty() }?.let { l -> fun at(t: java.time.LocalDateTime) = clock(t.hour + t.minute / 60.0)
             Line("Slept in ${l.size} parts", hm(l.zipWithNext { a, b -> java.time.Duration.between(a.second, b.first).toMinutes() }.sum() / 60.0) + " up", l.joinToString(", ") { "${at(it.first)} to ${at(it.second)}" }) }
-        if (!skin.dots) Scale(score?.value, Tone.NIGHT, nights, spoken = "Sleep score ${score?.value ?: "not available"} out of 100, with your last 30 nights marked")
+        Scale(score?.value, Tone.NIGHT, (1L..30L).mapNotNull { Scoring.sleep(days, date.minusDays(it), p.sleepNeedH)?.value }, spoken = "Sleep score ${score?.value ?: "not available"} out of 100, with your last 30 nights marked")
         Line("Sleep score", score?.value?.toString() ?: "–", if (vm.saved.sleepIsEstimate(date)) "Estimated from your overnight breathing: the band's full sleep record wasn't available" else null)
         score?.parts?.forEach { Line(it.name, "${it.impact.f(0)} of ${it.of}", it.detail) }
         score?.note?.let { Note("${it.replaceFirstChar(Char::uppercase)} for this night, so the score is less exact.", Muted) }
@@ -682,11 +670,10 @@ private fun ActivityScreen(vm: MainViewModel, p: Profile) {
     DayTitle(vm, "Activity")
     Panel {
         Text((if (today == now) "Effort so far" else "Effort that day") + if (effort != null && Metric.TRIMP !in day) ", from steps" else "", style = body(16, Muted, 500))
-        val before = (1L..30L).mapNotNull { Scoring.effort(days[today.minusDays(it)].orEmpty())?.value }; val aim = target?.let { it.low..maxOf(it.high, it.low + 2) }
-        if (skin.dots) DotDial(effort?.value, before, aim, "Effort ${effort?.value ?: "not available"} out of 100", Modifier.align(Alignment.CenterHorizontally)) { Inside(effort?.value?.toString() ?: "–", 88, "of 100") } else Figure(effort?.value?.toString() ?: "–", 84)
+        Figure(effort?.value?.toString() ?: "–", 84)
         Note(target?.let { if (it.low <= 0) "A light day suits you: up to ${it.high}." else if (today != now) "The target was ${it.low} to ${it.high}." else "Today's target is ${it.low} to ${it.high}" + if (it.minutes > 0) ", about ${it.minutes} min near ${it.bpm} bpm." else ". You've reached it." } ?: "A daily target appears after 14 days of heart-rate load.")
-        if (!skin.dots) Scale(effort?.value, Tone.MOVE, before, aim, "Effort ${effort?.value ?: "not available"} out of 100")
-        if (target != null) Note(if (skin.dots) "Half lit: the day's target. Small dots outside: the 30 days before." else "Striped: the day's target. Thin marks: the 30 days before.", Muted)
+        Scale(effort?.value, Tone.MOVE, (1L..30L).mapNotNull { Scoring.effort(days[today.minusDays(it)].orEmpty())?.value }, target?.let { it.low..maxOf(it.high, it.low + 2) }, "Effort ${effort?.value ?: "not available"} out of 100")
+        if (target != null) Note((if (skin.dots) "Half lit" else "Striped") + ": the day's target. Thin marks: the 30 days before.", Muted)
         Insights.loadRatio(days, today)?.let { Line(if (today == now) "This week's load" else "Load in the week before", if (it < .8) "Lighter" else if (it <= 1.3) "Steady" else "Rising fast", "${it.f(1)}× your last four weeks") }
     }
     if (today == now) { GymPanel(vm, p); if (vm.gym == null || vm.gym?.over != null) LivePanel(vm, p) }
