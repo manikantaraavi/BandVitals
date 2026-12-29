@@ -1,14 +1,9 @@
-# 2.3.0
+# 2.3.1
 
-**New layout for the Dots look**
-- Recovery, Sleep and Effort are round dials made of dots. The red dot is your score.
-- Today has a bigger band with a battery bar, tiles for Sleep and Effort, and your steps for the last 7 days.
-- %, h and bpm are now small and easy to read.
-- The bottom menu marks the open page with a red dot.
-
-**Widgets**
-- The Recovery widget is a dial too.
-
-Classic and Sunset keep their old layout. You can switch in Band, then Look and widgets.
+**The old graphics are back in the Dots look**
+- Flowing lines behind every page. They turn red on a low recovery day.
+- The recovery number that fills up, and the 0 to 100 bar with your last 30 days.
+- Sleep, Effort and Steps in one card with their week lines.
+- The round dials are gone, in the app and in the Recovery widget.
 
 **Which file?** Most phones: `BandVitals-arm64.apk`. Older phones: `BandVitals-older-32bit.apk`. Not sure: `BandVitals-universal.apk`. If you already have the app, just update inside it.
