@@ -1,0 +1,24 @@
+# Draws the 3D band on GitHub's computers. The pictures go to app/src/main/assets/band by hand.
+# Start it with: git push origin HEAD:band --force
+name: Band
+on:
+  push:
+    branches: [band]
+permissions:
+  contents: read
+concurrency:
+  group: band
+  cancel-in-progress: true
+jobs:
+  draw:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        colour: [black, orange, navy, beige]
+    steps:
+      - uses: actions/checkout@v7
+      - run: pip install --quiet pillow && npm install --no-save --ignore-scripts --prefix tools/band three@0.188.0
+      - run: bash tools/band/render.sh ${{ matrix.colour }}
+      - uses: actions/upload-artifact@v7
+        with: { name: "band-${{ matrix.colour }}", path: "tools/band/out\ntools/band/look-*.png", retention-days: 3 }

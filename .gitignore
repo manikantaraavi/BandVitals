@@ -14,3 +14,7 @@ notes/
 .claude/
 .hallmark/
 skills-lock.json
+
+# The 3D band is drawn on GitHub
+tools/band/node_modules/
+tools/band/out/
