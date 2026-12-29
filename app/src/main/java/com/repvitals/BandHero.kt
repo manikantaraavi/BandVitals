@@ -28,6 +28,12 @@ import kotlinx.coroutines.launch
 /** The band on the open page, lit from behind, with its battery beside it. [bpm] is only given while the heart rate is live. */
 @Composable
 internal fun BandHero(percent: Int, left: String?, read: String?, bpm: Int?, low: Boolean, light: Color, colour: BandColour = BandColour.BLACK, open: () -> Unit) {
+    if (skin.dots) { Column(Modifier.fillMaxWidth().press(bleed = 6, label = "Open the Band tab", click = open), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        BandPicture(bpm, low, colour, Modifier.align(Alignment.CenterHorizontally).size(228.dp).drawBehind { val c = Offset(size.width / 2, size.height * .5f); val r = size.width * .6f; drawCircle(Brush.radialGradient(listOf(Color.White.copy(if (skin.light) .9f else .17f), Color.Transparent), c, r), r, c) })
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(16.dp), Alignment.Bottom) {
+            Column(Modifier.weight(1f)) { Text("Band battery", style = body(15, Soft, 500)); Text(colon("$percent%"), style = display(48, if (low) Bad else Ink)) }
+            Column(Modifier.padding(bottom = 6.dp), horizontalAlignment = Alignment.End) { left?.let { Text(it, style = body(15, Ink, 500)) }; read?.let { Text(it, style = body(14, Soft)) } } }
+        BatteryDots(percent, low) }; return }
     Row(Modifier.fillMaxWidth().padding(start = 4.dp).press(bleed = 10, label = "Open the Band tab", click = open), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
             Text("Band battery", style = body(16, Soft, 500))
@@ -37,7 +43,7 @@ internal fun BandHero(percent: Int, left: String?, read: String?, bpm: Int?, low
         }
         BandPicture(bpm, low, colour, Modifier.size(192.dp).drawBehind {
             val c = Offset(size.width / 2, size.height * .5f); val r = size.width * .62f
-            drawCircle(Brush.radialGradient(listOf((if (skin.light) Color.White else light).copy(if (skin.dots) (if (skin.light) .9f else .20f) else if (skin.light) .85f else .42f), Color.Transparent), c, r), r, c) })
+            drawCircle(Brush.radialGradient(listOf((if (skin.light) Color.White else light).copy(if (skin.light) .85f else .42f), Color.Transparent), c, r), r, c) })
     }
 }
 

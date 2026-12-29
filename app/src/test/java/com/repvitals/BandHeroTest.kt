@@ -2,7 +2,9 @@ package com.repvitals
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
@@ -32,6 +34,17 @@ class BandHeroTest {
         val before = look(); rule.onNodeWithTag("hero").performTouchInput { down(androidx.compose.ui.geometry.Offset(width * .8f, height * .5f)); repeat(12) { moveBy(androidx.compose.ui.geometry.Offset(-width * .03f, 0f)) }; up() }; rule.waitForIdle()
         org.junit.Assert.assertFalse("it turned", before.contentEquals(look())); org.junit.Assert.assertEquals("a drag is not a tap", 0, opened)
         rule.onNodeWithText("82%").performClick(); rule.waitForIdle(); org.junit.Assert.assertEquals(1, opened)
+    }
+    /** A finger moving up the page over the band must scroll, and one moving sideways must turn it. */
+    @Test fun theBigBandTurnsAndLetsThePageScroll() {
+        var opened = 0; val scroll = androidx.compose.foundation.ScrollState(0)
+        rule.setContent { Look(false, Colours.DOTS) { Column(Modifier.testTag("page").verticalScroll(scroll)) { Column(Modifier.testTag("hero").padding(12.dp)) { BandHero(82, "About 6 days left", null, null, false, Tone.MOVE.c) { opened++ } }; androidx.compose.foundation.layout.Spacer(Modifier.height(1500.dp)) } } }; rule.waitForIdle()
+        fun look() = rule.onNodeWithTag("hero").captureToImage().let { val p = IntArray(it.width * it.height); it.readPixels(p); p }
+        val before = look(); rule.onNodeWithTag("hero").performTouchInput { down(androidx.compose.ui.geometry.Offset(width * .7f, height * .4f)); repeat(12) { moveBy(androidx.compose.ui.geometry.Offset(-width * .03f, 0f)) }; up() }; rule.waitForIdle()
+        org.junit.Assert.assertFalse("it turned", before.contentEquals(look())); org.junit.Assert.assertEquals("the page stayed", 0, scroll.value)
+        rule.onNodeWithText("82%").performClick(); rule.waitForIdle(); org.junit.Assert.assertEquals("only the tap opens it", 1, opened)
+        rule.onNodeWithTag("hero").performTouchInput { down(androidx.compose.ui.geometry.Offset(width * .5f, height * .6f)); repeat(12) { moveBy(androidx.compose.ui.geometry.Offset(0f, -height * .04f)) }; up() }; rule.waitForIdle()
+        org.junit.Assert.assertTrue("the page scrolled", scroll.value > 0); org.junit.Assert.assertEquals(1, opened)
     }
     @Test fun theBandShowsItsBattery() {
         var opened = 0
