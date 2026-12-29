@@ -112,7 +112,7 @@ object Widgets {
                     val gap = (h - 28f) / 3
                     rows.forEachIndexed { i, (n, v, p) -> val y = 14f + gap * i + gap * .52f; text(n, mid, y, 14f, muted, 500); figure(v ?: "–", r, y, 20f, ink, right = true, room = r - mid - 54f); bar(mid, y + gap * .16f, r - mid, 6f, p.first, p.second) }
                 }
-                Face.RECOVERY -> {
+                Face.RECOVERY -> if (s.dots && minOf(w, h) >= 125) dial(g.recovery?.value, titled("Recovery", g, w), word(g)) else {
                     text(titled("Recovery", g, w), 18f, 32f, 13f, muted, 500); age(g, w)
                     val size = if (h < 135) h * (if (s.dots) .29f else .34f) else (h * .46f).coerceAtMost(80f); figure(g.recovery?.value?.toString() ?: "–", 18f, 34f + size * .9f, size, if (g.recovery == null) muted else main.of(s.light))
                     fit(word(g), 18f, low - 12f, 15f, ink, 600, w - 36f); bar(18f, low - 4f, w - 36f, 6f, (g.recovery?.value ?: 0) / 100f, main)
@@ -156,7 +156,19 @@ object Widgets {
         fun fit(t: String, x: Float, y: Float, size: Float, color: Int, weight: Int, room: Float) { val p = brush(size, color, body, weight); val n = p.measureText(t); if (n > room) p.textSize = size * room / n; cv.drawText(t, x, y, p) }
         private fun dots(size: Float, color: Int) = if (s.dots) brush(size, color, display, 850).apply { fontVariationSettings = "'wght' 850, 'ROND' 100" } else brush(size, color, display, 450).apply { letterSpacing = -.035f }
         /** A number, in round dots in the Dots look. Smaller rather than cut off or run into its neighbour. */
-        fun figure(t: String, x: Float, y: Float, size: Float, color: Int, right: Boolean = false, room: Float = w - 36f) { val p = dots(size, color); val n = p.measureText(t); if (n > room) p.textSize = size * room / n; if (right) p.textAlign = Paint.Align.RIGHT; cv.drawText(t, x, y, p) }
+        fun figure(t: String, x: Float, y: Float, size: Float, color: Int, right: Boolean = false, room: Float = w - 36f) {
+            // Units stand small and plain beside the dotted digits.
+            val parts = if (s.dots && t.any { it.isDigit() }) Regex("[0-9,.–−]+|[^0-9,.–−]+").findAll(t).map { it.value }.toList() else listOf(t)
+            fun pen(q: String, z: Float) = if (parts.size > 1 && q.none { it.isDigit() }) brush(z * .46f, color, body, 500) else dots(z, color)
+            val gap = size * .12f; val n = parts.sumOf { pen(it, size).measureText(it).toDouble() + if (it.length > 1 && it.first() == ' ' && it.last() == ' ') gap.toDouble() else 0.0 }.toFloat(); val z = if (n > room) size * room / n else size; var at = if (right) x - n * z / size else x
+            parts.forEach { q -> val p = pen(q, z); cv.drawText(q, at, y, p); at += p.measureText(q) + if (q.length > 1 && q.first() == ' ' && q.last() == ' ') gap * z / size else 0f } }
+        /** A ring of dots with the score in it, for a square widget. */
+        fun dial(v: Int?, title: String, word: String) {
+            val x = w / 2; val y = h / 2; val r = minOf(w, h) / 2 - 15f; val n = 40; val last = if (v == null) 0 else Math.round(v * n / 100f).coerceAtLeast(1); val lit = if (v != null && v < 34) s.bad.toInt() else ink
+            for (k in 0 until n) { val a = 2 * Math.PI * k / n - Math.PI / 2; val now = k == last - 1; cv.drawCircle(x + (Math.cos(a) * r).toFloat(), y + (sin(a) * r).toFloat(), if (now) 4.6f else 3.5f, fill(color = if (now) Tone.HEART.of(s.light) else if (k < last) lit else s.rule.toInt())) }
+            fun mid(t: String, at: Float, p: Paint, room: Float) { val m = p.measureText(t); if (m > room) p.textSize *= room / m; p.textAlign = Paint.Align.CENTER; cv.drawText(t, x, at, p) }
+            mid(title, y - r * .42f, brush(12f, muted, body, 500), r * 1.4f); mid(v?.toString() ?: "–", y + r * .24f, dots(r * .82f, lit), r * 1.5f); mid(word, y + r * .56f, brush(13f, ink, body, 600), r * 1.35f)
+        }
         fun width(t: String, size: Float) = dots(size, ink).measureText(t)
         private fun fill(shader: Shader? = null, color: Int = ink) = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; this.shader = shader }
 
