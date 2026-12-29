@@ -1,0 +1,50 @@
+# Tests and builds the iPhone test app on GitHub's Macs. It publishes nothing.
+# The file it makes isn't signed: Sideloadly signs it with the tester's own Apple account.
+name: iPhone
+on:
+  push:
+    branches: [ios]
+    paths: ['ios/**', .github/workflows/ios.yml]
+permissions:
+  contents: read
+concurrency:
+  group: ios
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - run: command -v xcodegen || brew install xcodegen
+      - run: cd ios && xcodegen
+      - name: Test and take pictures
+        run: |
+          set -o pipefail; cd ios; mkdir -p shots
+          id=$(xcrun simctl list devices available -j | python3 -c "import json,sys; print([d['udid'] for r,l in sorted(json.load(sys.stdin)['devices'].items()) if 'iOS' in r for d in l if d['name'].startswith('iPhone')][-1])")
+          xcodebuild test -scheme BandVitals -destination "id=$id" -derivedDataPath build/dd CODE_SIGNING_ALLOWED=NO | { grep -E "error:|warning: .*swift|Test Case|\*\* |failed" || true; }
+          xcrun simctl boot "$id" 2>/dev/null || true; xcrun simctl bootstatus "$id"
+          xcrun simctl install "$id" build/dd/Build/Products/Debug-iphonesimulator/BandVitals.app
+          for look in dark light; do
+            xcrun simctl ui "$id" appearance $look
+            xcrun simctl launch --terminate-running-process "$id" com.repvitals.test -example; sleep 12; xcrun simctl io "$id" screenshot shots/example-$look.png
+          done
+          xcrun simctl launch --terminate-running-process "$id" com.repvitals.test; sleep 6; xcrun simctl io "$id" screenshot shots/start.png
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: shots, path: ios/shots, retention-days: 3 }
+  ipa:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: command -v xcodegen || brew install xcodegen
+      - run: cd ios && xcodegen
+      - run: |
+          cd ios; set -o pipefail
+          xcodebuild build -scheme BandVitals -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build/dd CODE_SIGNING_ALLOWED=NO | { grep -E "error:|\*\* " || true; }
+          mkdir -p out/Payload; cp -R build/dd/Build/Products/Release-iphoneos/BandVitals.app out/Payload/
+          plutil -p out/Payload/BandVitals.app/Info.plist; lipo -archs out/Payload/BandVitals.app/BandVitals; ls -la out/Payload/BandVitals.app
+          cd out && zip -qry BandVitals-iPhone-test.ipa Payload && shasum -a 256 BandVitals-iPhone-test.ipa
+      - uses: actions/upload-artifact@v7
+        with: { name: ipa, path: ios/out/BandVitals-iPhone-test.ipa, retention-days: 14 }
