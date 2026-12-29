@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.test.*
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -39,6 +40,10 @@ class DotWordsTest {
     @Test fun wordsAndMarksStandOut() { for (s in listOf(Lamp, Sheet)) {
         for (behind in listOf(s.paper, s.panelTop, s.sunk)) { for (word in listOf(s.muted, s.soft, s.ink, s.signal, s.bad)) assertTrue("light=${s.light} ${word.toString(16)} on ${behind.toString(16)}: ${ratio(word, behind)}", ratio(word, behind) >= 4.5f) }
         for (t in Tone.entries) assertTrue("light=${s.light} $t", ratio(t.shade(s.light, true), s.panelTop) >= 3f); assertTrue(ratio(s.signalInk, s.signal) >= 7f)
+    } }
+    @Test fun wordsStandOutOverTheLines() { for (s in listOf(Lamp, Sheet)) for (t in Tone.entries) {
+        val line = Color(t.shade(s.light, true)).copy(DOT_LINES).compositeOver(Color(s.paper)); val card = Color(s.panelTop).copy(DOT_CARD).compositeOver(line)
+        for (word in listOf(s.muted, s.soft, s.ink, s.bad)) assertTrue("light=${s.light} $t ${word.toString(16)}", ratio(word, card.toArgb().toLong() and 0xFFFFFFFFL) >= 4.5f)
     } }
 }
 

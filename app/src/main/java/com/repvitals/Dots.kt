@@ -14,13 +14,6 @@ import kotlin.math.roundToInt
 
 /* The Dots look: black or white, one red, and everything measured is made of round dots, as on a small LED display. */
 
-/** Faint dots over the whole page. */
-internal fun DrawScope.ground(color: Color = Rule) {
-    val g = 16.dp.toPx(); val at = ArrayList<Offset>(); var y = g / 2
-    while (y < size.height) { var x = g / 2; while (x < size.width) { at += Offset(x, y); x += g }; y += g }
-    drawPoints(at, PointMode.Points, color, 1.8.dp.toPx(), StrokeCap.Round)
-}
-
 /** A block of whole dots that stands on its lower edge. */
 internal fun DrawScope.cells(l: Float, t: Float, w: Float, h: Float, color: Color) {
     if (w <= 0f || h <= 0f) return

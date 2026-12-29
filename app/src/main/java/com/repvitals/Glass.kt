@@ -45,6 +45,9 @@ internal fun tintOf(light: Boolean, floating: Boolean) = if (light) (if (floatin
 internal const val WASH = .30f
 internal const val RIBBON = .38f
 internal const val VIVID = 1.5f
+/** The same for the Dots look: how strong its lines are, and how solid its flat cards. */
+internal const val DOT_LINES = .42f
+internal const val DOT_CARD = .80f
 private fun glassTint(floating: Boolean) = (if (skin.light) Color.White else PanelLow).copy(tintOf(skin.light, floating))
 private val vivid = android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply { setSaturation(VIVID) })
 
@@ -54,7 +57,7 @@ private val vivid = android.graphics.ColorMatrixColorFilter(android.graphics.Col
  */
 @Composable
 fun Modifier.glass(corner: Dp, floating: Boolean = false): Modifier {
-    if (skin.dots) { val flat = RoundedCornerShape(corner); return clip(flat).drawBehind { drawRect(PanelTop) }.border(1.dp, if (floating) Rule else Rule.copy(.6f), flat) }
+    if (skin.dots) { val flat = RoundedCornerShape(corner); return clip(flat).drawBehind { drawRect(if (floating) PanelTop else PanelTop.copy(DOT_CARD)) }.border(1.dp, if (floating) Rule else Rule.copy(.6f), flat) }
     val behind = (if (floating) LocalScene else LocalWall).current
     val pane = rememberGraphicsLayer(); var at by remember { mutableStateOf(Offset.Zero) }
     val shape = RoundedCornerShape(corner); val px = with(LocalDensity.current) { corner.toPx() }
@@ -124,13 +127,13 @@ private class Lens {
 fun Wall(one: Color, two: Color, top: Color, modifier: Modifier = Modifier) {
     val a by animateColorAsState(one, tween(420)); val b by animateColorAsState(two, tween(420)); val u by animateColorAsState(top, tween(420)); val paper = Paper
     Canvas(modifier.fillMaxSize()) {
-        drawRect(paper); if (skin.dots) { ground(); return@Canvas }
+        drawRect(paper); val dots = skin.dots; val line = if (dots) DOT_LINES else RIBBON
         val w = size.width; val h = size.height
         fun wash(c: Color, x: Float, y: Float, r: Float, k: Float) = drawCircle(Brush.radialGradient(listOf(c.copy(k), c.copy(0f)), Offset(w * x, h * y), w * r), w * r, Offset(w * x, h * y))
-        wash(u, 1f, .08f, .85f, WASH * .85f); wash(a, 1f, .58f, 1f, WASH); wash(b, 0f, .94f, 1f, WASH)
-        ribbon(u, RIBBON * .7f) { t, s -> Offset(w * (-.1f + 1.2f * t), h * (.33f - .29f * t + .035f * kotlin.math.sin(t * 5f + s * .8f) + s * .10f * (.12f + t))) }
-        ribbon(a, RIBBON) { t, s -> Offset(w * (-.1f + 1.2f * t), h * (.60f + .11f * kotlin.math.sin(t * 5.2f + s * 1.1f) + s * .10f * (.35f + t))) }
-        ribbon(b, RIBBON) { t, s -> Offset(w * (-.1f + 1.2f * t), h * (.86f - .10f * kotlin.math.sin(t * 4.1f + .8f + s * .9f) + s * .09f * (1.25f - t))) }
+        if (!dots) { wash(u, 1f, .08f, .85f, WASH * .85f); wash(a, 1f, .58f, 1f, WASH); wash(b, 0f, .94f, 1f, WASH) }
+        ribbon(u, line * .7f) { t, s -> Offset(w * (-.1f + 1.2f * t), h * (.33f - .29f * t + .035f * kotlin.math.sin(t * 5f + s * .8f) + s * .10f * (.12f + t))) }
+        ribbon(a, line) { t, s -> Offset(w * (-.1f + 1.2f * t), h * (.60f + .11f * kotlin.math.sin(t * 5.2f + s * 1.1f) + s * .10f * (.35f + t))) }
+        ribbon(b, line) { t, s -> Offset(w * (-.1f + 1.2f * t), h * (.86f - .10f * kotlin.math.sin(t * 4.1f + .8f + s * .9f) + s * .09f * (1.25f - t))) }
     }
 }
 
