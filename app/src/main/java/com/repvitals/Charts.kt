@@ -53,7 +53,7 @@ import kotlin.math.abs
 
 /** 0 to 1 once, when first shown. Android's "remove animations" setting makes it instant. */
 @Composable
-private fun reveal(key: Any?): State<Float> {
+internal fun reveal(key: Any?): State<Float> {
     val a = remember(key) { Animatable(0f) }
     val seen = LocalSeen.current
     LaunchedEffect(key, seen) { if (seen) a.animateTo(1f, tween(600, easing = CubicBezierEasing(0f, .7f, .5f, 1f))) }
@@ -268,7 +268,7 @@ fun Scale(value: Int?, tone: Tone, past: List<Int> = emptyList(), target: IntRan
 fun Fader(m: Metric, v: Double, usual: ClosedFloatingPointRange<Double>?, status: String, modifier: Modifier = Modifier, open: Boolean = false) =
     Column(modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         val turn by animateFloatAsState(if (open) 180f else 0f, tween(OPEN_MS))
-        Row(verticalAlignment = Alignment.CenterVertically) { Text(m.short, Modifier.weight(1f), style = body(16, Ink, 500)); Text(m.show(v), style = display(24)); Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.padding(start = 6.dp).size(22.dp).rotate(turn), tint = Muted) }
+        Row(verticalAlignment = Alignment.CenterVertically) { Text(m.short, Modifier.weight(1f), style = body(16, Ink, 500)); Text(colon(m.show(v)), style = display(24)); Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.padding(start = 6.dp).size(22.dp).rotate(turn), tint = Muted) }
         if (usual != null) Canvas(Modifier.fillMaxWidth().height(38.dp)) {
             val half = ((usual.endInclusive - usual.start) / 2).coerceAtLeast(.01); val mid = (usual.start + usual.endInclusive) / 2; val y = size.height / 2; val h = 8.dp.toPx(); val inset = 9.dp.toPx()
             fun x(q: Double) = inset + ((q - mid) / (half * 2.4) + 1).toFloat().coerceIn(0f, 2f) / 2 * (size.width - 2 * inset)
@@ -371,7 +371,7 @@ fun StageNights(days: Days, to: LocalDate, need: Double) {
     val d = dates[picked]; val v = days.getValue(d)
     fun parts(x: Map<Metric, Double>) = listOf(x.getValue(Metric.DEEP), x.getValue(Metric.REM), (x.getValue(Metric.SLEEP) - x.getValue(Metric.DEEP) - x.getValue(Metric.REM)).coerceAtLeast(0.0))
     val top = maxOf(need, dates.maxOf { days.getValue(it).getValue(Metric.SLEEP) }) * 1.06
-    Row(verticalAlignment = Alignment.Bottom) { Text(hm(v.getValue(Metric.SLEEP)), Modifier.weight(1f), style = display(36)); Text(day(d), Modifier.padding(bottom = 5.dp), style = body(15, Muted)) }
+    Row(verticalAlignment = Alignment.Bottom) { Text(colon(hm(v.getValue(Metric.SLEEP))), Modifier.weight(1f), style = display(36)); Text(day(d), Modifier.padding(bottom = 5.dp), style = body(15, Muted)) }
     Row(Modifier.fillMaxWidth()) { listOf("Deep", "REM", "Light").zip(parts(v)).forEachIndexed { i, (n, h) -> Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
         Canvas(Modifier.padding(end = 6.dp).size(10.dp)) { drawRoundRect(Color(skin.stages[i]), cornerRadius = CornerRadius(3.dp.toPx())) }; Column { Text(n, style = body(13, Muted)); Text(hm(h), style = body(15, Ink, 600)) } } } }
     Canvas(Modifier.fillMaxWidth().height(170.dp).semantics { contentDescription = "Sleep stages for ${dates.size} nights" }
@@ -400,7 +400,7 @@ fun NightPulse(from: Double, v: List<Double?>) {
     val lo = v[low]!! - 3; val hi = known.maxOf { v[it]!! } + 3; val end = (v.size - 1).coerceAtLeast(1).toFloat()
     fun near(x: Float) = (x * end).toInt().coerceIn(v.indices).let { i -> known.minBy { abs(it - i) } }
     fun at(i: Int) = clock(from + i / 12.0)
-    Row(verticalAlignment = Alignment.Bottom) { Text("${v[pick]!!.f(0)} bpm", Modifier.weight(1f), style = display(44)); Text(if (pick == low) "Lowest, ${at(pick)}" else at(pick), Modifier.padding(bottom = 6.dp), style = body(15, Muted)) }
+    Row(verticalAlignment = Alignment.Bottom) { Text(colon("${v[pick]!!.f(0)} bpm"), Modifier.weight(1f), style = display(44)); Text(if (pick == low) "Lowest, ${at(pick)}" else at(pick), Modifier.padding(bottom = 6.dp), style = body(15, Muted)) }
     Canvas(Modifier.fillMaxWidth().height(150.dp).semantics { contentDescription = "Heart rate while asleep, lowest ${v[low]!!.f(0)} beats per minute at ${at(low)}" }
         .pointerInput(v) { detectTapGestures { o -> pick = near(o.x / size.width) } }
         .pointerInput(v) { detectHorizontalDragGestures { c, _ -> pick = near(c.position.x / size.width) } }
@@ -485,7 +485,7 @@ fun TrendChart(name: String, tone: Tone, pts: List<Pair<LocalDate, Double>>, fro
         layout(c.maxWidth, p.height) { p.place((e + along * (c.maxWidth - 2 * e) - p.width / 2).toInt().coerceIn(0, maxOf(0, c.maxWidth - p.width)), 0) }
     }.background(Sunk, RoundedCornerShape(10.dp)).border(1.dp, Rule, RoundedCornerShape(10.dp)).padding(horizontal = 12.dp, vertical = 5.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
         Text(show(sel.second), style = body(16, Ink, 600)); Text(day(sel.first), style = body(14, Muted)) }
-    else Row(verticalAlignment = Alignment.Bottom) { Text(show(sel.second), Modifier.weight(1f), style = display(44)); Text(day(sel.first), Modifier.padding(bottom = 6.dp), style = body(15, Muted)) }
+    else Row(verticalAlignment = Alignment.Bottom) { Text(colon(show(sel.second)), Modifier.weight(1f), style = display(44)); Text(day(sel.first), Modifier.padding(bottom = 6.dp), style = body(15, Muted)) }
     Canvas(Modifier.fillMaxWidth().height(if (inPlace) 150.dp else 210.dp).ring(touch).onKeyEvent { k ->
         val to = when (k.key) { Key.DirectionLeft -> picked - 1; Key.DirectionRight -> picked + 1; Key.MoveHome -> 0; Key.MoveEnd -> pts.lastIndex; else -> return@onKeyEvent false }
         if (k.type == KeyEventType.KeyDown) go(to); true
@@ -615,7 +615,7 @@ fun OxygenChart(o: RepProtocol.Oxygen) {
     val all = java.time.Duration.between(o.from, o.to).seconds.coerceAtLeast(1).toFloat(); fun part(t: java.time.LocalDateTime) = java.time.Duration.between(o.from, t).seconds / all
     fun h(t: java.time.LocalDateTime) = clock(t.hour + t.minute / 60.0)
     fun find(x: Float) = pts.indices.minBy { abs(part(pts[it].first) - x) }
-    Row(verticalAlignment = Alignment.Bottom) { Text("${p.second}%", Modifier.weight(1f), style = display(44)); Text(h(p.first), Modifier.padding(bottom = 6.dp), style = body(15, Muted)) }
+    Row(verticalAlignment = Alignment.Bottom) { Text(colon("${p.second}%"), Modifier.weight(1f), style = display(44)); Text(h(p.first), Modifier.padding(bottom = 6.dp), style = body(15, Muted)) }
     Canvas(Modifier.fillMaxWidth().height(130.dp).semantics { contentDescription = "Blood oxygen through the night, ${pts.minOf { it.second }} to ${pts.maxOf { it.second }} percent" }
         .pointerInput(o) { detectTapGestures { q -> pick = find(q.x / size.width) } }.pointerInput(o) { detectHorizontalDragGestures { c, _ -> pick = find(c.position.x / size.width) } }
         .stepper("${h(p.first)}, ${p.second} percent") { pick = (pick + it).coerceIn(pts.indices) }) {
@@ -638,7 +638,7 @@ fun PulseChart(v: List<Double?>) {
     val known = v.indices.filter { v[it] != null }
     // Over a gap it says so, instead of jumping to a reading from another time.
     fun near(x: Float) = (x * 287f).toInt().coerceIn(0, 287).let { i -> known.minBy { abs(it - i) }.takeIf { abs(it - i) <= 2 } ?: i }
-    Row(verticalAlignment = Alignment.Bottom) { Text(v[pick]?.let { "${it.f(0)} bpm" } ?: "No reading", Modifier.weight(1f), style = display(44)); Text(clock(pick / 12.0), Modifier.padding(bottom = 6.dp), style = body(15, Muted)) }
+    Row(verticalAlignment = Alignment.Bottom) { Text(colon(v[pick]?.let { "${it.f(0)} bpm" } ?: "No reading"), Modifier.weight(1f), style = display(44)); Text(clock(pick / 12.0), Modifier.padding(bottom = 6.dp), style = body(15, Muted)) }
     Canvas(Modifier.fillMaxWidth().height(170.dp).semantics { contentDescription = "Heart rate through the day, ${real.min().f(0)} to ${real.max().f(0)} beats per minute" }
         .pointerInput(v) { detectTapGestures { o -> pick = near(o.x / size.width) } }
         .pointerInput(v) { detectHorizontalDragGestures { c, _ -> pick = near(c.position.x / size.width) } }

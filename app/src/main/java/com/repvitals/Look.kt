@@ -144,8 +144,12 @@ val Metric.short get() = label.substringBefore(" (")
 @Composable fun Title(t: String) = Text(t, Modifier.semantics { heading() }, style = display(34))
 @Composable fun Note(t: String, color: Color = Soft) = Text(t, style = body(15, color))
 @Composable fun Figure(t: String, size: Int = 44) = Text(colon(t), style = display(size))
-/** The dotted face draws a colon as two crosses, so a time borrows its colon from the label face. */
-fun colon(t: String) = androidx.compose.ui.text.buildAnnotatedString { t.forEach { c -> if (c == ':' && skin.dots) { pushStyle(androidx.compose.ui.text.SpanStyle(fontFamily = LabelFace)); append(c); pop() } else append(c) } }
+/** A figure: digits stay dotted, while units, % and am or pm are small and plain beside them. The dotted face draws a colon as two crosses, so that is borrowed too. */
+fun colon(t: String) = androidx.compose.ui.text.buildAnnotatedString {
+    if (!skin.dots || t.none { it.isDigit() }) { append(t); return@buildAnnotatedString }
+    val unit = androidx.compose.ui.text.SpanStyle(fontFamily = PlainFace, fontSize = .46.em, fontWeight = FontWeight(500), letterSpacing = 0.em); val dots = androidx.compose.ui.text.SpanStyle(fontFamily = LabelFace)
+    t.forEachIndexed { i, c -> val s = when { c == ' ' && t.getOrNull(i - 1)?.isLetter() == true -> unit.copy(fontSize = .95.em) // the dots leave less room after a unit than before it
+        c.isDigit() || c in ",.–−+" -> null; c == ':' -> dots; else -> unit }; if (s == null) append(c) else { pushStyle(s); append(c); pop() } } }
 @Composable fun Tag(t: String) = Text(t, style = if (skin.dots) label() else body(13, Muted, 500))
 
 /** A part made of words and rows: the same pane of glass as an instrument. */

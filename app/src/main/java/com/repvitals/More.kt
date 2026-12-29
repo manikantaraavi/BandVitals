@@ -86,7 +86,7 @@ internal fun JournalCard(vm: MainViewModel, date: LocalDate, effects: List<Journ
 internal fun StoryCard(pages: List<Story.Page>) {
     var open by rememberSaveable { mutableStateOf(false) }
     Panel("Your week") {
-        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(16.dp)) { pages.take(2).forEach { p -> Column(Modifier.weight(1f)) { Text(p.title, style = body(15, Muted, 500)); Text(p.figure, style = display(if (p.figure.length > 7) 24 else 30), maxLines = 1) } } }
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(16.dp)) { pages.take(2).forEach { p -> Column(Modifier.weight(1f)) { Text(p.title, style = body(15, Muted, 500)); Text(colon(p.figure), style = display(if (p.figure.length > 7) 24 else 30), maxLines = 1) } } }
         QuietButton("See the week in ${pages.size} pages") { open = true }
     }
     if (open) StoryPages(pages) { open = false }
@@ -102,7 +102,7 @@ internal fun StoryPages(pages: List<Story.Page>, close: () -> Unit) = Dialog(clo
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text(p.title, Modifier.semantics { heading() }, style = display(24, weight = 500))
                 Spacer(Modifier.height(24.dp))
-                Text(p.figure, style = display(when { p.figure.length > 12 -> 32; p.figure.length > 9 -> 42; p.figure.length > 7 -> 54; else -> 76 }))
+                Text(colon(p.figure), style = display(when { p.figure.length > 12 -> 32; p.figure.length > 9 -> 42; p.figure.length > 7 -> 54; else -> 76 }))
                 Text(p.line, style = body(20, Ink))
                 if (p.bars.isNotEmpty()) StoryBars(p)
                 p.more?.let { Text(it, style = body(17, Soft)) }
