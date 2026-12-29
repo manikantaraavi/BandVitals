@@ -98,4 +98,4 @@ The band's Bluetooth format was worked out by others first. This app's reader wa
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). The fonts Figtree and Instrument Sans are under the SIL Open Font License.
+MIT, see [LICENSE](LICENSE). The fonts Doto, Figtree, Instrument Sans, Space Grotesk and Space Mono are under the SIL Open Font License.
