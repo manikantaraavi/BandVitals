@@ -68,7 +68,7 @@ internal fun TourPages(vm: MainViewModel, close: () -> Unit) {
             HorizontalPager(at, Modifier.weight(1f)) { n -> val p = pages[n]
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     Spacer(Modifier.height(24.dp))
-                    Text(p.title, Modifier.semantics { heading() }, style = display(36, weight = 500))
+                    Text(p.title, Modifier.semantics { heading() }, style = display(36, weight = 500, dots = false))
                     Text(p.text, style = body(20, Ink))
                     p.points.forEach { Text(it, style = body(17, Soft)) }
                     QuietButton(p.button) { close(); vm.show(p.tab, p.page) }

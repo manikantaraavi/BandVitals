@@ -20,9 +20,22 @@ import java.time.LocalDate
 @Config(sdk = [35], qualifiers = "w400dp-h700dp-xhdpi")
 class BandHeroTest {
     @get:Rule val rule = androidx.compose.ui.test.junit4.createAndroidComposeRule<androidx.activity.ComponentActivity>()
+    @Test fun everySideOfEveryColourIsThere() {
+        val c = rule.activity
+        for (k in BandColour.entries) for (n in 0 until BandSides.COUNT) { val b = android.graphics.BitmapFactory.decodeStream(c.assets.open(BandSides.file(k, n))); org.junit.Assert.assertEquals("$k $n", 480, b.width) }
+        org.junit.Assert.assertNotNull("its light can be seen at the start", BandSides.lamp(c, 0)); org.junit.Assert.assertTrue("and is hidden from some sides", (0 until BandSides.COUNT).any { BandSides.lamp(c, it) == null })
+        org.junit.Assert.assertEquals(47, BandSides.side(-1f)); org.junit.Assert.assertEquals(0, BandSides.side(48f)); org.junit.Assert.assertEquals(1, BandSides.side(96.6f))
+    }
+    @Test fun aSidewaysDragTurnsTheBandAndATapOpensIt() {
+        var opened = 0; rule.setContent { Look(false) { Column(Modifier.testTag("hero").padding(12.dp)) { BandHero(82, null, null, null, false, Tone.MOVE.c) { opened++ } } } }; rule.waitForIdle()
+        fun look() = rule.onNodeWithTag("hero").captureToImage().let { val p = IntArray(it.width * it.height); it.readPixels(p); p }
+        val before = look(); rule.onNodeWithTag("hero").performTouchInput { down(androidx.compose.ui.geometry.Offset(width * .8f, height * .5f)); repeat(12) { moveBy(androidx.compose.ui.geometry.Offset(-width * .03f, 0f)) }; up() }; rule.waitForIdle()
+        org.junit.Assert.assertFalse("it turned", before.contentEquals(look())); org.junit.Assert.assertEquals("a drag is not a tap", 0, opened)
+        rule.onNodeWithText("82%").performClick(); rule.waitForIdle(); org.junit.Assert.assertEquals(1, opened)
+    }
     @Test fun theBandShowsItsBattery() {
         var opened = 0
-        rule.setContent { Column { listOf(false, true).forEach { light -> Look(light) { Column(Modifier.testTag("all$light").padding(12.dp), Arrangement.spacedBy(12.dp)) { BandHero(82, "About 6 days left", "Read 5 min ago", null, false, Tone.MOVE.c) { opened++ }; if (!light) BandHero(14, "Less than a day left", "Read 2 h ago", null, true, Tone.MOVE.c) {} } } } } }
+        rule.setContent { Column { listOf(false, true).forEach { light -> Look(light) { Column(Modifier.testTag("all$light").padding(12.dp), Arrangement.spacedBy(12.dp)) { BandHero(82, "About 6 days left", "Read 5 min ago", null, false, Tone.MOVE.c, if (light) BandColour.BEIGE else BandColour.BLACK) { opened++ }; if (!light) BandHero(14, "Less than a day left", "Read 2 h ago", null, true, Tone.MOVE.c, BandColour.NAVY) {} } } } } }
         rule.waitForIdle(); rule.onAllNodesWithText("82%").onFirst().assertExists(); rule.onNodeWithText("14%").assertExists()
         rule.onAllNodesWithText("82%").onFirst().performClick(); rule.waitForIdle(); org.junit.Assert.assertEquals(1, opened); shot("b1-band", rule.onNodeWithTag("allfalse"))
     }

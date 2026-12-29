@@ -50,7 +50,7 @@ object Backup {
         c.getSharedPreferences("goals", 0).let { p -> for (k in listOf("steps", "water")) if (p.contains(k)) put(k, p.getInt(k, 0)) }
         c.getSharedPreferences("calibration", 0).let { p -> if (p.contains("rhr")) put("rhr", p.getFloat("rhr", 0f).toDouble()); if (p.contains("hrv")) put("hrv", p.getInt("hrv", -1)) }
         c.getSharedPreferences("look", 0).getString("mode", null)?.let { put("mode", it) }
-        c.getSharedPreferences("look", 0).getString("colours", null)?.let { put("colours", it) }; put("buzz", Wake.strength.name); put("update_auto", Updater.auto(c))
+        c.getSharedPreferences("look", 0).getString("colours", null)?.let { put("colours", it) }; c.getSharedPreferences("look", 0).getString("band", null)?.let { put("band", it) }; put("buzz", Wake.strength.name); put("update_auto", Updater.auto(c))
         c.getSharedPreferences("cards", 0).let { p -> for (k in listOf("order", "folded")) p.getString(k, null)?.let { put("cards_$k", it) } }
         c.getSharedPreferences("nudges", 0).let { p -> for (k in Nudge.Kind.entries) if (p.contains(k.name)) put("nudge_${k.name}", p.getBoolean(k.name, true)) }
         put("writer", LocalAi.writer(c).name); put("toured", c.getSharedPreferences("look", 0).getBoolean("toured", false))
@@ -123,6 +123,7 @@ object Backup {
         c.getSharedPreferences("goals", 0).edit().clear().apply { for (k in listOf("steps", "water")) if (s.has(k)) putInt(k, s.optInt(k).coerceIn(500, 50_000)) }.apply()
         c.getSharedPreferences("calibration", 0).edit().clear().apply { if (s.has("rhr")) putFloat("rhr", s.optDouble("rhr", 0.0).toFloat()); if (s.has("hrv")) putInt("hrv", s.optInt("hrv", -1)) }.apply()
         s.optString("mode").takeIf { x -> Mode.entries.any { it.name == x } }?.let { c.getSharedPreferences("look", 0).edit().putString("mode", it).apply() }
+        s.optString("band").takeIf { x -> BandColour.entries.any { it.name == x } }?.let { c.getSharedPreferences("look", 0).edit().putString("band", it).apply() }
         s.optString("colours").takeIf { x -> Colours.entries.any { it.name == x } }?.let { c.getSharedPreferences("look", 0).edit().putString("colours", it).apply() }
         Wake.Strength.entries.firstOrNull { it.name == s.optString("buzz") }?.let { Wake.keep(c, it) }; if (s.has("update_auto")) Updater.setAuto(c, s.optBoolean("update_auto", true))
         c.getSharedPreferences("cards", 0).edit().clear().apply { for (k in listOf("order", "folded")) if (s.has("cards_$k")) putString(k, s.optString("cards_$k").take(400)) }.apply()

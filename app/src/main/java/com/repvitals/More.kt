@@ -86,7 +86,7 @@ internal fun JournalCard(vm: MainViewModel, date: LocalDate, effects: List<Journ
 internal fun StoryCard(pages: List<Story.Page>) {
     var open by rememberSaveable { mutableStateOf(false) }
     Panel("Your week") {
-        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(16.dp)) { pages.take(2).forEach { p -> Column(Modifier.weight(1f)) { Text(p.title, style = body(15, Muted, 500)); Text(p.figure, style = display(30), maxLines = 1) } } }
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(16.dp)) { pages.take(2).forEach { p -> Column(Modifier.weight(1f)) { Text(p.title, style = body(15, Muted, 500)); Text(p.figure, style = display(if (p.figure.length > 7) 24 else 30), maxLines = 1) } } }
         QuietButton("See the week in ${pages.size} pages") { open = true }
     }
     if (open) StoryPages(pages) { open = false }
@@ -102,7 +102,7 @@ internal fun StoryPages(pages: List<Story.Page>, close: () -> Unit) = Dialog(clo
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text(p.title, Modifier.semantics { heading() }, style = display(24, weight = 500))
                 Spacer(Modifier.height(24.dp))
-                Text(p.figure, style = display(if (p.figure.length > 9) 48 else 76))
+                Text(p.figure, style = display(when { p.figure.length > 12 -> 32; p.figure.length > 9 -> 42; p.figure.length > 7 -> 54; else -> 76 }))
                 Text(p.line, style = body(20, Ink))
                 if (p.bars.isNotEmpty()) StoryBars(p)
                 p.more?.let { Text(it, style = body(17, Soft)) }
@@ -125,7 +125,7 @@ private fun StoryBars(p: Story.Page) {
         Canvas(Modifier.fillMaxWidth().height(180.dp).semantics { contentDescription = "${p.title} for each of the last seven days" }) {
             val w = size.width / 7; val r = CornerRadius(6.dp.toPx())
             p.bars.forEachIndexed { i, v -> val h = if (v == null) 6.dp.toPx() else (v / p.top).toFloat().coerceIn(.04f, 1f) * size.height
-                drawRoundRect(if (v == null) none else if (v == best) strong else weak, Offset(i * w + w * .18f, size.height - h), Size(w * .64f, h), r) }
+                if (skin.dots) cells(i * w + w * .18f, size.height - h, w * .64f, h, if (v == null) none else if (v == best) strong else weak) else drawRoundRect(if (v == null) none else if (v == best) strong else weak, Offset(i * w + w * .18f, size.height - h), Size(w * .64f, h), r) }
         }
         Row { (0L..6L).forEach { Text(from.plusDays(it).dayOfWeek.name.take(1), Modifier.weight(1f), style = body(13, Muted), textAlign = androidx.compose.ui.text.style.TextAlign.Center) } }
     }

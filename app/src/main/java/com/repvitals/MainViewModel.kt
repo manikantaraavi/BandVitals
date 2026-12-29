@@ -154,8 +154,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val looks = app.getSharedPreferences("look", android.content.Context.MODE_PRIVATE)
     var mode by mutableStateOf(Mode.entries.firstOrNull { it.name == looks.getString("mode", null) } ?: Mode.PHONE); private set
-    var colours by mutableStateOf(Colours.entries.firstOrNull { it.name == looks.getString("colours", null) } ?: Colours.CLASSIC); private set
-    fun pickColours(k: Colours) { colours = k; looks.edit().putString("colours", k.name).apply() }
+    var colours by mutableStateOf(Colours.entries.firstOrNull { it.name == looks.getString("colours", null) } ?: Colours.DOTS); private set
+    var bandColour by mutableStateOf(BandColour.entries.firstOrNull { it.name == looks.getString("band", null) } ?: BandColour.BLACK); private set
+    fun pickBand(k: BandColour) { bandColour = k; looks.edit().putString("band", k.name).apply() }
+    fun pickColours(k: Colours) { colours = k; looks.edit().putString("colours", k.name).apply(); refreshWidgets() }
     fun pickMode(m: Mode) { mode = m; looks.edit().putString("mode", m.name).apply(); refreshWidgets() }
 
     /** Turns the saved band replies into daily readings. */
@@ -469,7 +471,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteAll() { extras = Extras(); battery = null; batteryAt = null; power = Power(emptyList()); wear = Wear(null, 0); page = null; naps = emptyList(); Calibrate.clear(getApplication()); bandJob?.cancel(); syncJob?.cancel(); lastRead = null; Coach.clear(getApplication()); note = null; noteFacts = emptyList(); RepJob.cancel(getApplication()); ble.close(); stopRepLive(); repRaw.clear(); phoneSteps.clear(); timedSteps = emptyList(); pulse = emptyMap(); trace = emptyList(); repReport = null; repUnconfirmed = emptyList(); discardLive(); sources = emptyList(); water.clear(); journal.clear(); dayLog.clear(); Wake.clear(getApplication()); stopUpdate(); Updater.clear(getApplication()); closeGym(); LocalAi.clear(getApplication()); modelName = null; noteJob?.cancel(); LocalAi.pick(getApplication(), LocalAi.Writer.BEST); writer = LocalAi.Writer.BEST; Nudge.clear(getApplication()); Cards.reset(getApplication()); Backup.clear(getApplication()); showBackup(); Goals.clear(getApplication()); RepLog.clear(getApplication()); update(Saved()); store.deleteCopies()
         // Nothing of it may stay on the lock screen or in a widget, and the next person starts fresh.
-        getApplication<Application>().getSystemService(android.app.NotificationManager::class.java).cancelAll(); looks.edit().clear().apply(); mode = Mode.PHONE; colours = Colours.CLASSIC; toured = false; touring = false; refreshWidgets()
+        getApplication<Application>().getSystemService(android.app.NotificationManager::class.java).cancelAll(); looks.edit().clear().apply(); mode = Mode.PHONE; colours = Colours.DOTS; bandColour = BandColour.BLACK; toured = false; touring = false; refreshWidgets()
         // A read that was still busy may have written once more.
         val busy = listOfNotNull(bandJob, syncJob, liveJob); viewModelScope.launch { busy.forEach { it.join() }; if (saved.profile == null) { repRaw.clear(); phoneSteps.clear() } } }
     // ---- Backup --------------------------------------------------------------------------
@@ -536,7 +538,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.IO) { work(c) }; RepLog.add(c, RepLog.What.RESTORED); message = done
         } catch (e: CancellationException) { throw e } catch (e: Exception) { RepLog.fault(c, RepLog.What.BACKUP_FAILED, e); message = words(e, "Couldn't restore. Your data was not changed.") }
         apply(withContext(Dispatchers.IO) { store.open() }.saved); water.load(); journal.load(); dayLog.load(); Goals.load(c); Cards.load(c); noteJob?.cancel(); writer = LocalAi.writer(c); note = null; noteFacts = emptyList(); extras = Extras(); naps = emptyList(); pulse = emptyMap()
-        looks.getString("mode", null)?.let { m -> Mode.entries.firstOrNull { it.name == m } }?.let { mode = it }; looks.getString("colours", null)?.let { k -> Colours.entries.firstOrNull { it.name == k } }?.let { colours = it }
+        looks.getString("mode", null)?.let { m -> Mode.entries.firstOrNull { it.name == m } }?.let { mode = it }; looks.getString("colours", null)?.let { k -> Colours.entries.firstOrNull { it.name == k } }?.let { colours = it }; bandColour = BandColour.entries.firstOrNull { it.name == looks.getString("band", null) } ?: bandColour
         if (saved.profile != null) { RepJob.schedule(c); decodeBand(); sync() }
         showBackup(); refreshWidgets()
     }

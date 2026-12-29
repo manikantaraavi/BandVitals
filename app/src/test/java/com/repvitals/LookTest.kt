@@ -24,12 +24,22 @@ class GlassWordsTest {
         return Color(f(c.red), f(c.green), f(c.blue))
     }
     @Test fun smallWordsKeepTheirContrast() {
-        for (k in Colours.entries) for (light in listOf(false, true)) { val s = k.skin(light); for (t in Tone.entries) for (floating in listOf(false, true)) {
+        for (k in Colours.entries.filter { !it.dark.dots }) for (light in listOf(false, true)) { val s = k.skin(light); for (t in Tone.entries) for (floating in listOf(false, true)) {
             val c = Color(t.shade(light)); val behind = vivid(c.copy(RIBBON * .6f).compositeOver(c.copy(WASH).compositeOver(Color(s.paper))))
             val glass = (if (light) Color.White else Color(s.panelLow)).copy(tintOf(light, floating)).compositeOver(behind)
             assertTrue("$k light=$light $t floating=$floating: ${ratio(Color(s.muted), glass)}", ratio(Color(s.muted), glass) >= 4.5f); assertTrue(ratio(Color(s.ink), glass) >= 7f)
         } }
     }
+}
+
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@Config(sdk = [35])
+class DotWordsTest {
+    private fun ratio(a: Long, b: Long) = listOf(Color(a).luminance(), Color(b).luminance()).sortedDescending().let { (x, y) -> (x + .05f) / (y + .05f) }
+    @Test fun wordsAndMarksStandOut() { for (s in listOf(Lamp, Sheet)) {
+        for (behind in listOf(s.paper, s.panelTop, s.sunk)) { for (word in listOf(s.muted, s.soft, s.ink, s.signal, s.bad)) assertTrue("light=${s.light} ${word.toString(16)} on ${behind.toString(16)}: ${ratio(word, behind)}", ratio(word, behind) >= 4.5f) }
+        for (t in Tone.entries) assertTrue("light=${s.light} $t", ratio(t.shade(s.light, true), s.panelTop) >= 3f); assertTrue(ratio(s.signalInk, s.signal) >= 7f)
+    } }
 }
 
 class MoodTest {

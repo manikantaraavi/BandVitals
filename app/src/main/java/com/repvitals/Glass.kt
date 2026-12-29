@@ -54,6 +54,7 @@ private val vivid = android.graphics.ColorMatrixColorFilter(android.graphics.Col
  */
 @Composable
 fun Modifier.glass(corner: Dp, floating: Boolean = false): Modifier {
+    if (skin.dots) { val flat = RoundedCornerShape(corner); return clip(flat).drawBehind { drawRect(PanelTop) }.border(1.dp, if (floating) Rule else Rule.copy(.6f), flat) }
     val behind = (if (floating) LocalScene else LocalWall).current
     val pane = rememberGraphicsLayer(); var at by remember { mutableStateOf(Offset.Zero) }
     val shape = RoundedCornerShape(corner); val px = with(LocalDensity.current) { corner.toPx() }
@@ -123,7 +124,7 @@ private class Lens {
 fun Wall(one: Color, two: Color, top: Color, modifier: Modifier = Modifier) {
     val a by animateColorAsState(one, tween(420)); val b by animateColorAsState(two, tween(420)); val u by animateColorAsState(top, tween(420)); val paper = Paper
     Canvas(modifier.fillMaxSize()) {
-        drawRect(paper)
+        drawRect(paper); if (skin.dots) { ground(); return@Canvas }
         val w = size.width; val h = size.height
         fun wash(c: Color, x: Float, y: Float, r: Float, k: Float) = drawCircle(Brush.radialGradient(listOf(c.copy(k), c.copy(0f)), Offset(w * x, h * y), w * r), w * r, Offset(w * x, h * y))
         wash(u, 1f, .08f, .85f, WASH * .85f); wash(a, 1f, .58f, 1f, WASH); wash(b, 0f, .94f, 1f, WASH)

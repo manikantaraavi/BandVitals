@@ -49,7 +49,7 @@ import java.time.format.DateTimeFormatter
 
 /** Every colour the app uses, once per mode: "dawn" on warm paper and "two in the morning" on blue-black. */
 class Skin(val light: Boolean, val paper: Long, val panelTop: Long, val panelLow: Long, val sunk: Long, val rule: Long, val ink: Long, val soft: Long, val muted: Long,
-    val signal: Long, val signalInk: Long, val signalDown: Long, val amber: Long, val bad: Long, val metalHi: Long, val metalLo: Long, val edgeHi: Long, val edgeLo: Long, val stages: List<Long>)
+    val signal: Long, val signalInk: Long, val signalDown: Long, val amber: Long, val bad: Long, val metalHi: Long, val metalLo: Long, val edgeHi: Long, val edgeLo: Long, val stages: List<Long>, val dots: Boolean = false)
 val Night = Skin(false, 0xFF070B13, 0xFF151C29, 0xFF0E141F, 0xFF04070C, 0xFF242C3A, 0xFFF3EDE3, 0xFFC3C8D2, 0xFF9CA4B3,
     0xFFF2B872, 0xFF211505, 0xFFD99C55, 0xFFF2B872, 0xFFFF9A8F, 0xFF6B7280, 0xFF2A303A, 0xFF364052, 0xFF1A212D, listOf(0xFF4A66BF, 0xFF7F9CF0, 0xFFB9C9F7))
 val Dawn = Skin(true, 0xFFFCF9F4, 0xFFFFFFFF, 0xFFF7F3EC, 0xFFECE7DE, 0xFFDDD7CC, 0xFF171411, 0xFF3D3934, 0xFF615C55,
@@ -59,7 +59,12 @@ val Dusk = Skin(false, 0xFF150A1B, 0xFF2A1634, 0xFF1E0F27, 0xFF0C0510, 0xFF43294
     0xFFFFB35C, 0xFF2A1205, 0xFFE0944A, 0xFFFFB35C, 0xFFFF9A9A, 0xFF8A7390, 0xFF382541, 0xFF573A63, 0xFF241330, listOf(0xFF7461D0, 0xFFA595F2, 0xFFD3CBFA))
 val Peach = Skin(true, 0xFFFFF6F0, 0xFFFFFFFF, 0xFFFBEEE6, 0xFFF1DFD6, 0xFFE6CFC5, 0xFF2A1020, 0xFF4E3342, 0xFF71566A,
     0xFF9C2F4A, 0xFFFFFAF6, 0xFF7D2139, 0xFFB0620A, 0xFFB3261E, 0xFFFFFFFF, 0xFFD8C2BA, 0xFFEEDCD3, 0xFFD9C2B8, listOf(0xFF4A3AA0, 0xFF7A68D0, 0xFFB3A6EA))
-enum class Colours(val word: String, val dark: Skin, val day: Skin) { CLASSIC("Classic", Night, Dawn), SUNSET("Sunset", Dusk, Peach); fun skin(light: Boolean) = if (light) day else dark }
+/** Black, white and one red. */
+val Lamp = Skin(false, 0xFF000000, 0xFF161616, 0xFF161616, 0xFF0A0A0A, 0xFF333333, 0xFFFFFFFF, 0xFFCFCFCF, 0xFFA3A3A3,
+    0xFFFFFFFF, 0xFF000000, 0xFFC8C8C8, 0xFFD6D6D6, 0xFFFF6B66, 0xFF8A8A8A, 0xFF3A3A3A, 0xFF2C2C2C, 0xFF2C2C2C, listOf(0xFF6C6C6C, 0xFFA8A8A8, 0xFFE8E8E8), true)
+val Sheet = Skin(true, 0xFFF1F1F1, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFF3F3F3, 0xFFD0D0D0, 0xFF0A0A0A, 0xFF3A3A3A, 0xFF5E5E5E,
+    0xFF0A0A0A, 0xFFFFFFFF, 0xFF3A3A3A, 0xFF4A4A4A, 0xFFB8141B, 0xFFFFFFFF, 0xFFC8C8C8, 0xFFDCDCDC, 0xFFDCDCDC, listOf(0xFF1A1A1A, 0xFF6E6E6E, 0xFFB0B0B0), true)
+enum class Colours(val word: String, val dark: Skin, val day: Skin) { DOTS("Dots", Lamp, Sheet), CLASSIC("Classic", Night, Dawn), SUNSET("Sunset", Dusk, Peach); fun skin(light: Boolean) = if (light) day else dark }
 /** Changing this repaints everything that uses the colours below. */
 var skin by mutableStateOf(Night)
 
@@ -77,9 +82,11 @@ enum class Tone(private val night: Long, private val nightDeep: Long, private va
     NIGHT(0xFF6B8AE6, 0xFF3A55AE, 0xFF3F5FCB, 0xFF2F469E),
     MOVE(0xFFC98526, 0xFF8F5313, 0xFFA8640A, 0xFF7A4505),
     HEART(0xFFE85A8C, 0xFF8E2B40, 0xFFCB376E, 0xFF8F2049);
-    val c get() = Color(if (skin.light) day else night)
-    fun shade(light: Boolean) = if (light) day else night
-    val deep get() = Color(if (skin.light) dayDeep else nightDeep)
+    val c get() = Color(shade(skin.light, skin.dots))
+    fun shade(light: Boolean, dots: Boolean = false) = if (dots) plain(light) else if (light) day else night
+    val deep get() = if (skin.dots) lerp(c, PanelTop, .45f) else Color(if (skin.light) dayDeep else nightDeep)
+    /** In the Dots look only the heart is red; sleep is grey, so it can be told from the day. */
+    private fun plain(light: Boolean) = when (this) { HEART -> if (light) 0xFFD71921 else 0xFFFF3B3B; NIGHT -> if (light) 0xFF747474 else 0xFF9C9C9C; else -> if (light) 0xFF0A0A0A else 0xFFFFFFFF }
     /** The quiet and strong ends of a ramp: strong is brighter at night and darker by day, so it always stands out. */
     val weak get() = if (skin.light) lerp(c, Sunk, .5f) else deep
     val strong get() = if (skin.light) deep else lerp(c, Color.White, .35f)
@@ -93,13 +100,20 @@ val Metric.tone get() = when (this) {
 @OptIn(ExperimentalTextApi::class)
 private fun face(res: Int, vararg w: Int) = FontFamily(w.map { Font(res, FontWeight(it), variationSettings = FontVariation.Settings(FontVariation.weight(it))) })
 val DisplayFace = face(R.font.instrument_sans, 400, 500)
+/** Round dots, for large figures and titles. Its lightest cuts are too thin to read, so it is always set heavy. */
+@OptIn(ExperimentalTextApi::class)
+val DotFace = FontFamily(listOf(400 to 850, 500 to 900).map { (w, real) -> Font(R.font.doto, FontWeight(w), variationSettings = FontVariation.Settings(FontVariation.weight(real), FontVariation.Setting("ROND", 100f))) })
 val BodyFace = face(R.font.figtree, 400, 500, 600)
+/** The Dots look mixes three: dots for what is measured, a clean sans for words, a typewriter face for small labels. */
+val PlainFace = face(R.font.space_grotesk, 400, 500, 600)
+val LabelFace = FontFamily(Font(R.font.space_mono))
+fun label(size: Int = 12, color: Color = Muted) = if (skin.dots) body(size, color).copy(fontFamily = LabelFace, letterSpacing = (-.02).em) else body(13, color)
 
-/** Headings and figures. */
-fun display(size: Int, color: Color = Ink, weight: Int = 400) = TextStyle(color = color, fontFamily = DisplayFace, fontWeight = FontWeight(weight), fontSize = size.sp, lineHeight = (size * 1.08).sp,
-    letterSpacing = (if (size > 30) -.035 else -.015).em, fontFeatureSettings = "tnum")
+/** Headings and figures. In the Dots look figures and page titles are dotted when large; headings, which are heavier, stay plain. */
+fun display(size: Int, color: Color = Ink, weight: Int = 400, dots: Boolean = size >= 20 && weight == 400) = TextStyle(color = color, fontFamily = if (!skin.dots) DisplayFace else if (dots) DotFace else PlainFace, fontWeight = FontWeight(weight), fontSize = size.sp, lineHeight = (size * 1.08).sp,
+    letterSpacing = (if (dots && skin.dots) -.02 else if (size > 30) -.035 else -.015).em, fontFeatureSettings = "tnum")
 /** Everything that is read. */
-fun body(size: Int = 16, color: Color = Soft, weight: Int = 400) = TextStyle(color = color, fontFamily = BodyFace, fontWeight = FontWeight(weight), fontSize = size.sp, lineHeight = (size * 1.45).sp, fontFeatureSettings = "tnum")
+fun body(size: Int = 16, color: Color = Soft, weight: Int = 400) = TextStyle(color = color, fontFamily = if (skin.dots) PlainFace else BodyFace, fontWeight = FontWeight(weight), fontSize = size.sp, lineHeight = (size * 1.45).sp, fontFeatureSettings = "tnum")
 
 @Composable
 fun Look(light: Boolean = false, colours: Colours = Colours.CLASSIC, content: @Composable () -> Unit) {
@@ -129,8 +143,10 @@ val Metric.short get() = label.substringBefore(" (")
 
 @Composable fun Title(t: String) = Text(t, Modifier.semantics { heading() }, style = display(34))
 @Composable fun Note(t: String, color: Color = Soft) = Text(t, style = body(15, color))
-@Composable fun Figure(t: String, size: Int = 44) = Text(t, style = display(size))
-@Composable fun Tag(t: String) = Text(t, style = body(13, Muted, 500))
+@Composable fun Figure(t: String, size: Int = 44) = Text(colon(t), style = display(size))
+/** The dotted face draws a colon as two crosses, so a time borrows its colon from the label face. */
+fun colon(t: String) = androidx.compose.ui.text.buildAnnotatedString { t.forEach { c -> if (c == ':' && skin.dots) { pushStyle(androidx.compose.ui.text.SpanStyle(fontFamily = LabelFace)); append(c); pop() } else append(c) } }
+@Composable fun Tag(t: String) = Text(t, style = if (skin.dots) label() else body(13, Muted, 500))
 
 /** A part made of words and rows: the same pane of glass as an instrument. */
 @Composable
@@ -179,7 +195,7 @@ private fun Pill(text: String, enabled: Boolean, lit: Boolean, click: () -> Unit
     }
 }
 /** Light on the upper half and along the edge, as on something polished. The words sit below it. */
-private fun Modifier.gloss(k: Float) = drawBehind {
+private fun Modifier.gloss(k: Float) = if (skin.dots) this else drawBehind {
     drawRect(Brush.verticalGradient(listOf(Color.White.copy(k), Color.Transparent), 0f, size.height * .5f), size = Size(size.width, size.height * .5f))
 }.border(1.dp, Brush.verticalGradient(listOf(Color.White.copy((k * 1.6f).coerceAtMost(1f)), Color.White.copy(k * .2f))), CircleShape)
 @Composable fun MainButton(text: String, enabled: Boolean = true, click: () -> Unit) = Pill(text, enabled, true, click)
@@ -248,6 +264,7 @@ fun Syncing(text: String, progress: Float?) = Column(verticalArrangement = Arran
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(text, Modifier.weight(1f), style = body(15, Muted)); if (progress != null) Text("${(progress * 100).toInt()}%", style = body(15, Ink, 600)) }
     if (progress == null) Busy() else Canvas(Modifier.fillMaxWidth().height(6.dp).semantics { contentDescription = "${(progress * 100).toInt()} percent read" }) {
+        if (skin.dots) { track(size.height / 2, size.height, 0f, size.width * shown, Signal); return@Canvas }
         val r = CornerRadius(size.height / 2); drawRoundRect(Sunk, cornerRadius = r); drawRoundRect(Rule, cornerRadius = r, style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()))
         if (shown > 0f) drawRoundRect(Signal, size = Size((size.width * shown).coerceAtLeast(size.height), size.height), cornerRadius = r)
     }
@@ -258,8 +275,9 @@ fun Syncing(text: String, progress: Float?) = Column(verticalArrangement = Arran
 fun Busy() {
     val t by rememberInfiniteTransition().animateFloat(0f, 1f, infiniteRepeatable(tween(1500, easing = LinearEasing)))
     Canvas(Modifier.fillMaxWidth().height(6.dp).semantics { contentDescription = "Working" }) {
-        val r = CornerRadius(size.height / 2); drawRoundRect(Sunk, cornerRadius = r); drawRoundRect(Rule, cornerRadius = r, style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()))
         val w = size.width * (.08f + .3f * kotlin.math.sin(t * Math.PI).toFloat()); val x = (size.width + w) * t - w
+        if (skin.dots) { track(size.height / 2, size.height, x.coerceAtLeast(0f), x + w, Signal); return@Canvas }
+        val r = CornerRadius(size.height / 2); drawRoundRect(Sunk, cornerRadius = r); drawRoundRect(Rule, cornerRadius = r, style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()))
         clipRect { drawRoundRect(Signal, Offset(x, 0f), Size(w, size.height), r) }
     }
 }
@@ -267,7 +285,7 @@ fun Busy() {
 /** Words you can press. */
 @Composable
 fun Link(text: String, color: Color = Signal, click: () -> Unit) =
-    Box(Modifier.heightIn(min = 48.dp).press(bleed = 10, click = click), Alignment.CenterStart) { Text(text, style = body(16, color, 600)) }
+    Box(Modifier.heightIn(min = 48.dp).press(bleed = 10, click = click), Alignment.CenterStart) { Text(text, style = body(16, color, 600).let { if (skin.dots) it.copy(textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline) else it }) }
 
 /** A field to type in, sunk into the page. */
 @Composable

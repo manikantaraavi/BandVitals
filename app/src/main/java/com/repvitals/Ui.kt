@@ -143,7 +143,7 @@ internal fun NavBar(tab: Int, pick: (Int) -> Unit) = LocalDensity.current.let { 
     val quick = spring<Float>(.85f, 700f); val slow = spring<Float>(.9f, 220f)
     var ahead by remember { mutableStateOf(true) }; if (tab != from) ahead = right
     val start by animateFloatAsState(tab.toFloat(), if (ahead) slow else quick); val end by animateFloatAsState(tab + 1f, if (ahead) quick else slow)
-    val drop = Signal.copy(if (skin.light) .14f else .2f)
+    val drop = if (skin.dots) Ink else Signal.copy(if (skin.light) .14f else .2f)
     Row(Modifier.navigationBarsPadding().padding(start = 12.dp, end = 12.dp, bottom = 8.dp).fillMaxWidth().glass(32.dp, floating = true).padding(horizontal = 6.dp).drawBehind {
         val w = size.width / TABS.size; val gap = 3.dp.toPx(); val wide = ((end - start) - 1).coerceAtLeast(0f)
         // It thins as it stretches, as a drop would.
@@ -151,7 +151,7 @@ internal fun NavBar(tab: Int, pick: (Int) -> Unit) = LocalDensity.current.let { 
         drawRoundRect(drop, Offset(l, (size.height - h) / 2), androidx.compose.ui.geometry.Size((end * w - gap - l).coerceAtLeast(h), h), androidx.compose.ui.geometry.CornerRadius(h / 2))
     }) {
         TABS.forEachIndexed { i, name -> val touch = remember { MutableInteractionSource() }
-            Box(Modifier.weight(1f).heightIn(min = 60.dp).ring(touch, CircleShape).selectable(tab == i, touch, null, role = Role.Tab) { pick(i) }, Alignment.Center) { Text(name, style = body(15, if (tab == i) Ink else Muted, if (tab == i) 600 else 500), maxLines = 1) }
+            Box(Modifier.weight(1f).heightIn(min = 60.dp).ring(touch, CircleShape).selectable(tab == i, touch, null, role = Role.Tab) { pick(i) }, Alignment.Center) { Text(name, style = body(15, if (tab == i) (if (skin.dots) Paper else Ink) else Muted, if (tab == i) 600 else 500), maxLines = 1) }
         }
     }
 }}
@@ -221,8 +221,8 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
 
     @Composable fun score() = Panel {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), itemVerticalAlignment = Alignment.Bottom) {
-            if (recovery != null) LiquidScore(recovery.value, 116, "Recovery ${recovery.value}")
-            Column(Modifier.padding(bottom = if (recovery != null) 18.dp else 0.dp)) { Text("Recovery", style = body(16, Muted, 500)); Text(st.word, style = display(26, if (recovery != null && recovery.value < 34) Bad else Ink, 500)) }
+            if (recovery != null) LiquidScore(recovery.value, if (skin.dots) 96 else 116, "Recovery ${recovery.value}")
+            Column(Modifier.padding(bottom = if (recovery != null) 18.dp else 0.dp)) { Text("Recovery", style = body(16, Muted, 500)); Text(st.word, style = display(26, if (recovery != null && recovery.value < 34) Bad else Ink, 500, dots = false)) }
         }
         val missing = Scoring.baselineMissing(days, date)
         Text(when {
@@ -308,7 +308,7 @@ private fun Today(vm: MainViewModel, p: Profile, scroll: ScrollState, open: (Int
                         else -> "In your usual range"
                     } + when { part == null -> ""; part.score >= 67 -> ", helping recovery"; part.score < 40 -> ", holding recovery back"; else -> "" }, opened == m) { opened = if (opened == m) null else m }
                 }
-                if (vitals.any { Insights.usual(days, it, date) != null }) Note("The coloured stretch is your usual range. Tap a reading to see its last 30 days.", Muted)
+                if (vitals.any { Insights.usual(days, it, date) != null }) Note((if (skin.dots) "The lit stretch" else "The coloured stretch") + " is your usual range. Tap a reading to see its last 30 days.", Muted)
             }
         }
         Card.ASK -> {
@@ -355,8 +355,8 @@ private fun TonightCard(days: Days, p: Profile, date: LocalDate) {
     Panel("Tonight") {
         // The layout never depends on the time shown, so the bar stays under the finger while it slides.
         val parts: @Composable (Modifier) -> Unit = { m ->
-            if (bed != null) Column(m) { Text("Be asleep by", style = body(15, Muted, 500)); Text(if (late) "Now" else clock(bed), style = display(34), maxLines = 1) }
-            Column(m) { Text("Sleep you need", style = body(15, Muted, 500)); Text(hm(t.need), style = display(34), maxLines = 1) }
+            if (bed != null) Column(m) { Text("Be asleep by", style = body(15, Muted, 500)); Text(colon(if (late) "Now" else clock(bed)), style = display(if (skin.dots) 28 else 34), maxLines = 1) }
+            Column(m) { Text("Sleep you need", style = body(15, Muted, 500)); Text(hm(t.need), style = display(if (skin.dots) 28 else 34), maxLines = 1) }
         }
         if (LocalDensity.current.fontScale > 1.15f) Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { parts(Modifier) } else Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(16.dp)) { parts(Modifier.weight(1f)) }
         if (bed != null && wake != null) {
@@ -540,7 +540,7 @@ private fun BodyAgeCard(vm: MainViewModel, p: Profile, date: LocalDate) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { Line(f.name, if (t == "0.0" || t == "-0.0") "neutral" else "${if (f.years > 0) "+" else "−"}${abs(f.years).f(1)} yr", f.detail); YearsBar(f.years, most) }
         }
         Insights.ageDirection(vm.days, p, date)?.let { Line("Compared with 14 days ago", if (abs(it) < .5) "about the same" else "${abs(it).f(1)} yr ${if (it < 0) "younger" else "older"}") }
-        Note("Green, to the left, means younger. This is a wellness estimate built from published links between these habits and long-term health. It isn't a medical test, it isn't the same as WHOOP Age, and it leaves out smoking, blood pressure, blood tests and family history.", Muted)
+        Note((if (skin.dots) "To the left means younger." else "Green, to the left, means younger.") + " This is a wellness estimate built from published links between these habits and long-term health. It isn't a medical test, it isn't the same as WHOOP Age, and it leaves out smoking, blood pressure, blood tests and family history.", Muted)
     }
 }
 
@@ -578,7 +578,7 @@ private fun SleepScreen(vm: MainViewModel, p: Profile) {
         val deep = day[Metric.DEEP]; val rem = day[Metric.REM]
         if (deep != null) add(Triple("Deep", deep, Color(skin.stages[0]))); if (rem != null) add(Triple("REM", rem, Color(skin.stages[1])))
         if (deep != null && rem != null && slept - deep - rem > 0) add(Triple("Light", slept - deep - rem, Color(skin.stages[2])))
-        day[Metric.AWAKE]?.let { add(Triple("Awake", it, Muted)) }
+        day[Metric.AWAKE]?.let { add(Triple("Awake", it, if (skin.dots) Tone.HEART.c else Muted)) }
     }
     NapCard(vm, date, nap)
     if (stages.size > 1) Panel("Sleep stages") { StageBar(stages); stages.forEach { (n, v, c) -> Line(n, hm(v), if (n == "Awake") null else "${(100 * v / slept).f(0)}% of your sleep", c) }; Note("The band estimates these. Wrist trackers often miss short times awake.", Muted) }
@@ -672,7 +672,7 @@ private fun ActivityScreen(vm: MainViewModel, p: Profile) {
         Figure(effort?.value?.toString() ?: "–", 84)
         Note(target?.let { if (it.low <= 0) "A light day suits you: up to ${it.high}." else if (today != now) "The target was ${it.low} to ${it.high}." else "Today's target is ${it.low} to ${it.high}" + if (it.minutes > 0) ", about ${it.minutes} min near ${it.bpm} bpm." else ". You've reached it." } ?: "A daily target appears after 14 days of heart-rate load.")
         Scale(effort?.value, Tone.MOVE, (1L..30L).mapNotNull { Scoring.effort(days[today.minusDays(it)].orEmpty())?.value }, target?.let { it.low..maxOf(it.high, it.low + 2) }, "Effort ${effort?.value ?: "not available"} out of 100")
-        if (target != null) Note("Striped: the day's target. Thin marks: the 30 days before.", Muted)
+        if (target != null) Note((if (skin.dots) "Half lit" else "Striped") + ": the day's target. Thin marks: the 30 days before.", Muted)
         Insights.loadRatio(days, today)?.let { Line(if (today == now) "This week's load" else "Load in the week before", if (it < .8) "Lighter" else if (it <= 1.3) "Steady" else "Rising fast", "${it.f(1)}× your last four weeks") }
     }
     if (today == now) { GymPanel(vm, p); if (vm.gym == null || vm.gym?.over != null) LivePanel(vm, p) }
@@ -696,7 +696,7 @@ private fun ActivityScreen(vm: MainViewModel, p: Profile) {
         if (m.metres > 0) Line("Distance", "${(m.metres / 1000.0).f(2)} km"); if (m.kcal > 0) Line("Calories burned", "${steps(m.kcal.toDouble())} kcal") } }
     Panel("Steps, 14 days") {
         if (days.any { it.key > today.minusDays(14) && Metric.STEPS in it.value }) StepsChart(days, vm.saved::fromPhone, today, STEP_GOAL) else Note("No steps yet.")
-        Note("Dashed line: ${steps(STEP_GOAL)}. Striped: added from the phone while the band was off.")
+        Note("Dashed line: ${steps(STEP_GOAL)}. ${if (skin.dots) "Dimmer" else "Striped"}: added from the phone while the band was off.")
         Goals.streak(days, vm.today, Goals.steps).let { if (it > 0) Line("Days in a row at your goal", "$it") }
         Line("Goal days, last 30", "${(0L..29L).count { (days[today.minusDays(it)]?.get(Metric.STEPS) ?: 0.0) >= STEP_GOAL }}")
         Text("Your daily goal", style = body(15, Muted, 500)); val c = LocalContext.current
@@ -812,7 +812,7 @@ private fun TrendsScreen(vm: MainViewModel, p: Profile) {
         (0L..4L).filter { w -> (0L..6L).any { recovery[start.plusDays(w * 7 + it)] != null } }.forEach { w -> Row { (0L..6L).forEach { i -> val d = start.plusDays(w * 7 + i)
             if (d > now) Spacer(Modifier.weight(1f)) else DayCell("${d.dayOfMonth}", recovery[d], d == today, Modifier.weight(1f), "${d.format(DAY)}, recovery ${recovery[d] ?: "not available"}") {
                 vm.date = d; vm.message = "${d.format(DAY)}: " + (recovery[d]?.let { "recovery $it, ${status(it).word.lowercase()}" } ?: "no score") } } } }
-        Note("Tap a day to see it on every tab. Green: ready. Amber: normal for you. Red: take it easier. An outline means no score.")
+        Note("Tap a day to see it on every tab. " + (if (skin.dots) "Bright: ready. Dim: normal for you." else "Green: ready. Amber: normal for you.") + " Red: take it easier. An outline means no score.")
     }
     Findings.newNormal(days, p.sleepNeedH, today)?.let { Section("Your new normal") { Text(it, style = body(17, Ink)) } }
     Insights.sleepPattern(days, p.sleepNeedH)?.let { (long, short) -> Section("A pattern in your data") {
@@ -865,7 +865,8 @@ private fun BandScreen(vm: MainViewModel, p: Profile, page: BandPage?) {
         BandPage.BATTERY -> BatteryPage(vm)
         BandPage.PROFILE -> ProfilePage(vm, p)
         BandPage.REMINDERS -> RemindersCard(vm)
-        BandPage.LOOK -> { Section("Appearance") { Pills(Mode.entries, vm.mode, Mode::word) { vm.pickMode(it) }; Text("Colours", style = body(16, Ink, 500)); Pills(Colours.entries, vm.colours, Colours::word) { vm.pickColours(it) } }; WidgetsCard(vm) }
+        BandPage.LOOK -> { Section("Appearance") { Pills(Mode.entries, vm.mode, Mode::word) { vm.pickMode(it) }; Text("Style", style = body(16, Ink, 500)); Pills(Colours.entries, vm.colours, Colours::word) { vm.pickColours(it) } }
+            Section("Your band") { BandPicture(null, false, vm.bandColour, Modifier.fillMaxWidth().height(210.dp)); FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) { PillItems(BandColour.entries, vm.bandColour, BandColour::word) { vm.pickBand(it) } }; Note("Drag the band to turn it. Today shows it in this colour.") }; WidgetsCard(vm) }
         BandPage.AI -> AiCard(vm)
         BandPage.BACKUP -> { BackupCard(vm); DataCards(vm) }
         BandPage.HEALTH -> HealthPage(vm)
@@ -916,7 +917,7 @@ private fun BandMenu(vm: MainViewModel, p: Profile) {
 private fun BandTop(vm: MainViewModel, light: Color, open: () -> Unit) {
     val b = vm.battery ?: return; val low = b.percent <= 20 && b.charge != 1 && b.charge != 3
     BandHero(b.percent, when { b.charge == 1 -> "Charging"; b.charge == 3 -> "Full"; else -> leftNow(vm, b)?.let { d -> if (d <= 0) "May be empty by now" else if (d < 1) "Less than a day left" else "About ${d.f(if (d < 3) 1 else 0)} days left" } },
-        if (!vm.bluetoothOn) "Bluetooth is off" else vm.lastRead?.let { "Read ${ago(it)}" }, vm.repBpm.takeIf { vm.repLive && vm.repPulse != PulseCheck.State.STUCK }, low, light, open)
+        if (!vm.bluetoothOn) "Bluetooth is off" else vm.lastRead?.let { "Read ${ago(it)}" }, vm.repBpm.takeIf { vm.repLive && vm.repPulse != PulseCheck.State.STUCK }, low, light, vm.bandColour, open)
 }
 
 @Composable

@@ -2,27 +2,32 @@ package com.repvitals
 
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.RoundRect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.graphics.drawscope.*
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.sin
+import kotlinx.coroutines.launch
 
 /** The band on the open page, lit from behind, with its battery beside it. [bpm] is only given while the heart rate is live. */
 @Composable
-internal fun BandHero(percent: Int, left: String?, read: String?, bpm: Int?, low: Boolean, light: Color, open: () -> Unit) {
+internal fun BandHero(percent: Int, left: String?, read: String?, bpm: Int?, low: Boolean, light: Color, colour: BandColour = BandColour.BLACK, open: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(start = 4.dp).press(bleed = 10, label = "Open the Band tab", click = open), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
             Text("Band battery", style = body(16, Soft, 500))
@@ -30,9 +35,9 @@ internal fun BandHero(percent: Int, left: String?, read: String?, bpm: Int?, low
             left?.let { Text(it, style = body(15, Soft)) }
             read?.let { Text(it, style = body(14, Soft)) }
         }
-        BandPicture(bpm, low, Modifier.width(204.dp).height(150.dp).drawBehind {
+        BandPicture(bpm, low, colour, Modifier.size(192.dp).drawBehind {
             val c = Offset(size.width / 2, size.height * .5f); val r = size.width * .62f
-            drawCircle(Brush.radialGradient(listOf((if (skin.light) Color.White else light).copy(if (skin.light) .85f else .42f), Color.Transparent), c, r), r, c) })
+            drawCircle(Brush.radialGradient(listOf((if (skin.light) Color.White else light).copy(if (skin.dots) (if (skin.light) .9f else .20f) else if (skin.light) .85f else .42f), Color.Transparent), c, r), r, c) })
     }
 }
 
@@ -44,38 +49,38 @@ private fun glow(bpm: Int?): State<Float> {
     return key(turn) { rememberInfiniteTransition().animateFloat(.25f, .25f, infiniteRepeatable(keyframes { durationMillis = turn; .25f at 0; 1f at turn / 7 using FastOutSlowInEasing; .5f at turn / 3; .25f at turn })) }
 }
 
-/** A plain woven band seen from a little above, with the sensor's green light on the inside. Drawn here, so it is no brand's picture. */
+/** The colours the band is sold in. */
+enum class BandColour(val word: String) { BLACK("Black"), ORANGE("Orange"), NAVY("Navy"), BEIGE("Beige") }
+
+/** The band from 48 sides, drawn from our own model in tools/band. One picture is unpacked at a time and the last few are kept. */
+internal object BandSides {
+    const val COUNT = 48
+    private val kept = android.util.LruCache<String, ImageBitmap>(14)
+    fun side(turn: Float) = Math.floorMod(Math.round(turn), COUNT)
+    fun file(colour: BandColour, side: Int) = "band/${colour.name.lowercase()}/${side.toString().padStart(2, '0')}.webp"
+    fun picture(c: android.content.Context, colour: BandColour, side: Int): ImageBitmap? { val f = file(colour, side)
+        return kept.get(f) ?: runCatching { c.assets.open(f).use { android.graphics.BitmapFactory.decodeStream(it) }!!.asImageBitmap() }.getOrNull()?.also { kept.put(f, it) } }
+    @Volatile private var lamps: List<Offset?>? = null
+    /** Where the band's light is in that picture, from 0 to 1. Null when it is on the far side. */
+    fun lamp(c: android.content.Context, side: Int): Offset? = (lamps ?: runCatching { c.assets.open("band/lamp.csv").bufferedReader().readLines().filter { it.isNotBlank() }.map { l -> val (x, y, seen) = l.split(","); if (seen.trim() == "1") Offset(x.toFloat(), y.toFloat()) else null } }.getOrDefault(emptyList()).also { lamps = it }).getOrNull(side)
+}
+
+/** The band. Drag it sideways and it turns; up and down still scrolls the page. Its light follows the live pulse, and is red when the battery is low. */
 @Composable
-internal fun BandPicture(bpm: Int?, low: Boolean, modifier: Modifier = Modifier) {
-    val light = glow(bpm); val lamp = if (low) Bad else Color(0xFF35E39A)
-    Canvas(modifier) {
-        val c = Offset(size.width / 2, size.height * .34f); val rx = size.width * .44f; val ry = size.height * .22f; val h = size.height * .36f; val g = light.value
-        fun at(deg: Double, down: Float) = Offset(c.x + rx * cos(deg * PI / 180).toFloat(), c.y + ry * sin(deg * PI / 180).toFloat() + down)
-        val oval = Rect(c.x - rx, c.y - ry, c.x + rx, c.y + ry); val lower = oval.translate(0f, h)
-        // Shadow on the ground
-        drawOval(Brush.radialGradient(listOf(Color.Black.copy(alpha = .35f), Color.Transparent), Offset(c.x, c.y + ry + h), rx), Offset(c.x - rx, c.y + h + ry * .35f), Size(rx * 2, ry * 1.5f))
-        // The inside at the back
-        val back = Path().apply { arcTo(oval, 180f, 180f, true); arcTo(lower, 0f, -180f, false); close() }
-        drawPath(back, Brush.horizontalGradient(listOf(Color(0xFF11151C), Color(0xFF2A313C), Color(0xFF11151C)), c.x - rx, c.x + rx))
-        clipPath(back) { drawCircle(Brush.radialGradient(listOf(lamp.copy(alpha = .75f * g), lamp.copy(alpha = .22f * g), Color.Transparent), Offset(c.x, c.y + h * .3f), rx * .85f), rx * .85f, Offset(c.x, c.y + h * .3f)) }
-        drawArc(Color(0xFF55606F), 180f, 180f, false, oval.topLeft, oval.size, style = Stroke(1.2.dp.toPx()))
-        // The front
-        val front = Path().apply { arcTo(oval, 180f, -180f, true); arcTo(lower, 0f, 180f, false); close() }
-        drawPath(front, Brush.horizontalGradient(0f to Color(0xFF0C0F15), .18f to Color(0xFF2B323E), .42f to Color(0xFF4A5464), .6f to Color(0xFF39424F), .85f to Color(0xFF1B2029), 1f to Color(0xFF0A0D12), startX = c.x - rx, endX = c.x + rx))
-        clipPath(front) {
-            val thin = .7.dp.toPx()
-            for (d in 3..177 step 3) drawLine(Color.Black.copy(alpha = .26f), at(d.toDouble(), 0f), at(d.toDouble(), h), thin)
-            for (k in 1..11) drawArc(Color.White.copy(alpha = .06f), 0f, 180f, false, Offset(oval.left, oval.top + h * k / 12), oval.size, style = Stroke(thin))
-        }
-        drawArc(Color(0xFF8C98A8), 8f, 164f, false, oval.topLeft, oval.size, style = Stroke(1.1.dp.toPx()))
-        drawArc(Color.Black.copy(alpha = .5f), 0f, 180f, false, lower.topLeft, lower.size, style = Stroke(1.2.dp.toPx()))
-        // The metal case, bent with the band
-        val a = 62.0; val z = 118.0; val pad = h * .1f
-        val case = Path().apply { val p = at(a, pad); moveTo(p.x, p.y); for (d in 63..118) at(d.toDouble(), pad).let { lineTo(it.x, it.y) }; for (d in 118 downTo 62) at(d.toDouble(), h - pad).let { lineTo(it.x, it.y) }; close() }
-        val round = Stroke(7.dp.toPx(), join = StrokeJoin.Round); val metal = Brush.horizontalGradient(0f to Color(0xFF6F7885), .3f to Color(0xFFD9DEE6), .55f to Color(0xFFA2ABB8), 1f to Color(0xFF515A67), startX = at(z, 0f).x, endX = at(a, 0f).x)
-        drawPath(case, metal, style = round); drawPath(case, metal)
-        drawPath(Path().apply { val p = at(z, pad); moveTo(p.x, p.y); for (d in 117 downTo 62) at(d.toDouble(), pad).let { lineTo(it.x, it.y) } }, Color.White.copy(alpha = .55f), style = Stroke(1.dp.toPx(), cap = StrokeCap.Round))
-        // A little light on the lower edge of the case
-        val dot = at(90.0, h - pad * 1.6f); drawCircle(Brush.radialGradient(listOf(lamp.copy(alpha = .8f * g), Color.Transparent), dot, 9.dp.toPx()), 9.dp.toPx(), dot); drawCircle(lamp.copy(alpha = .45f + .55f * g), 1.8.dp.toPx(), dot)
+internal fun BandPicture(bpm: Int?, low: Boolean, colour: BandColour, modifier: Modifier = Modifier) {
+    val c = LocalContext.current; val light = glow(bpm); val move = rememberCoroutineScope()
+    var kept by rememberSaveable { mutableFloatStateOf(0f) }; val turn = remember { Animatable(kept) }
+    val side = BandSides.side(turn.value); val picture = remember(side, colour) { BandSides.picture(c, colour, side) }; val lamp = remember(side) { BandSides.lamp(c, side) }
+    val step = with(LocalDensity.current) { 7.dp.toPx() }
+    fun by(n: Int) { move.launch { turn.animateTo(turn.value + n, tween(500)); kept = turn.value % BandSides.COUNT } }
+    Canvas(modifier.draggable(rememberDraggableState { d -> move.launch { turn.snapTo(turn.value + d / step) } }, Orientation.Horizontal,
+        onDragStopped = { v -> turn.animateDecay(v / step, exponentialDecay(1.6f)); kept = turn.value % BandSides.COUNT })
+        .semantics { customActions = listOf(CustomAccessibilityAction("Turn the band left") { by(-12); true }, CustomAccessibilityAction("Turn the band right") { by(12); true }) }) {
+        val s = size.minDimension; val at = Offset((size.width - s) / 2, (size.height - s) / 2)
+        val foot = Offset(at.x + s / 2, at.y + s * .93f); scale(1f, .16f, foot) { drawCircle(Brush.radialGradient(listOf(Color.Black.copy(alpha = .34f), Color.Transparent), foot, s * .38f), s * .38f, foot) }
+        picture?.let { drawImage(it, dstOffset = IntOffset(at.x.toInt(), at.y.toInt()), dstSize = IntSize(s.toInt(), s.toInt()), filterQuality = FilterQuality.High) }
+        lamp?.let { l -> val o = at + l * s; val g = light.value; val tint = if (low) Bad else Color(0xFF35E39A)
+            drawCircle(Brush.radialGradient(listOf(tint.copy(alpha = .75f * g), Color.Transparent), o, s * .085f), s * .085f, o)
+            if (low) drawCircle(tint, s * .014f, o) }
     }
 }

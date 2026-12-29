@@ -131,7 +131,7 @@ internal fun AlarmPanel(usual: Double?, short: Boolean = false, say: (String) ->
     val now by produceState(LocalDateTime.now(), at) { while (true) { value = LocalDateTime.now(); kotlinx.coroutines.delay(20_000) } }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (!it) say("The alarm still buzzes, but you can stop it only in the app") }
     Panel("Silent alarm") {
-        if (at != null) { Text(clock(at.hour + at.minute / 60.0), style = display(34), maxLines = 1); Note(Wake.left(at, maxOf(now, LocalDateTime.now())) + ". It rings once.") }
+        if (at != null) { Text(colon(clock(at.hour + at.minute / 60.0)), style = display(34), maxLines = 1); Note(Wake.left(at, maxOf(now, LocalDateTime.now())) + ". It rings once.") }
         else Note("Wakes you with a buzz from your phone, without sound. Keep the phone under your pillow or right next to you.")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (at == null) MainButton("Set an alarm") { picking = true } else { QuietButton("Change time") { picking = true }; QuietButton("Turn it off") { Wake.off(c) } } }

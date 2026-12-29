@@ -61,17 +61,26 @@ private fun reveal(key: Any?): State<Float> {
 }
 
 private fun DrawScope.dots() {
+    if (skin.dots) return // the values are dots themselves
     val g = 16.dp.toPx(); var y = g / 2
     while (y < size.height) { var x = g / 2; while (x < size.width) { drawCircle(Rule, .8.dp.toPx(), Offset(x, y)); x += g }; y += g }
 }
 
 /** Diagonal stripes inside [area]. */
 private fun DrawScope.hatch(area: Path, color: Color, gap: Float = 5.dp.toPx(), w: Float = 1.5.dp.toPx()) = clipPath(area) {
-    val b = area.getBounds(); var x = b.left - b.height
+    val b = area.getBounds(); if (skin.dots) { points(b, color, 6.dp.toPx(), 2.6.dp.toPx()); return@clipPath }
+    var x = b.left - b.height
     while (x < b.right) { drawLine(color, Offset(x, b.bottom), Offset(x + b.height, b.top), w); x += gap }
 }
 
-private fun DrawScope.glow(path: Path, color: Color, width: Float, radius: Float = 12.dp.toPx()) = drawIntoCanvas {
+/** Dots on a grid that all charts share. */
+private fun DrawScope.points(b: Rect, color: Color, gap: Float, wide: Float) {
+    val at = ArrayList<Offset>(); var y = b.bottom - gap / 2
+    while (y > b.top) { var x = (b.left / gap).toInt() * gap + gap / 2; while (x < b.right) { at += Offset(x, y); x += gap }; y -= gap }
+    if (at.isNotEmpty()) drawPoints(at, PointMode.Points, color, wide, StrokeCap.Round)
+}
+
+private fun DrawScope.glow(path: Path, color: Color, width: Float, radius: Float = 12.dp.toPx()) = if (skin.dots) drawPath(path, color, style = Stroke(width * 1.25f, cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = PathEffect.dashPathEffect(floatArrayOf(.01f, width * 2.1f)))) else drawIntoCanvas {
     it.nativeCanvas.drawPath(path.asAndroidPath(), android.graphics.Paint().apply {
         isAntiAlias = true; style = android.graphics.Paint.Style.STROKE; strokeWidth = width; this.color = color.toArgb()
         strokeCap = android.graphics.Paint.Cap.ROUND; strokeJoin = android.graphics.Paint.Join.ROUND
@@ -88,7 +97,8 @@ private fun curve(p: List<Offset>): Path = Path().apply {
 }
 
 private fun DrawScope.area(pts: List<Offset>, tone: Tone) {
-    if (pts.size > 1) drawPath(curve(pts).apply { lineTo(pts.last().x, size.height); lineTo(pts.first().x, size.height); close() }, Brush.verticalGradient(listOf(tone.c.copy(.34f), tone.c.copy(0f)), pts.minOf { it.y }, size.height))
+    val under = curve(pts).apply { lineTo(pts.last().x, size.height); lineTo(pts.first().x, size.height); close() }
+    if (pts.size > 1) if (skin.dots) hatch(under, tone.c.copy(.26f)) else drawPath(under, Brush.verticalGradient(listOf(tone.c.copy(.34f), tone.c.copy(0f)), pts.minOf { it.y }, size.height))
     glow(curve(pts), tone.c, 2.5.dp.toPx())
 }
 
@@ -115,7 +125,7 @@ fun NightSteps(stages: List<RepProtocol.Stage>) {
             fun y(k: Int) = row * rows.indexOf(k) + (row - bar) / 2
             clipRect(right = size.width * grow) {
                 stages.zipWithNext { a, b -> drawLine(Muted.copy(.5f), Offset(x(b.start), y(a.kind) + bar / 2), Offset(x(b.start), y(b.kind) + bar / 2), 1.dp.toPx()) }
-                stages.forEachIndexed { i, st -> drawPath(round(x(st.start), y(st.kind), (x(st.end) - x(st.start)).coerceAtLeast(2.dp.toPx()), bar, 4.dp.toPx()), colors[st.kind].copy(if (pick == null || pick == i) 1f else .45f)) }
+                stages.forEachIndexed { i, st -> block(x(st.start), y(st.kind), (x(st.end) - x(st.start)).coerceAtLeast(2.dp.toPx()), bar, 4.dp.toPx(), colors[st.kind].copy(if (pick == null || pick == i) 1f else .45f)) }
             }
         }
     }
@@ -150,7 +160,7 @@ fun HourBars(v: List<Int>) {
         .pointerInput(v) { detectTapGestures { o -> pick = (o.x / size.width * 24).toInt().coerceIn(0, 23) } }.pointerInput(v) { detectHorizontalDragGestures { c, _ -> pick = (c.position.x / size.width * 24).toInt().coerceIn(0, 23) } }
         .stepper("${clock(i.toDouble())}, ${v[i]} steps") { pick = (i + it).coerceIn(0, 23) }) {
         val slot = size.width / 24; val top = v.max().coerceAtLeast(1)
-        v.forEachIndexed { k, n -> val h = (n.toFloat() / top * grow * size.height).coerceAtLeast(2.dp.toPx()); drawPath(round(slot * k + slot * .16f, size.height - h, slot * .68f, h, 3.dp.toPx()), if (n == 0) Rule else Tone.MOVE.c.copy(if (k == i) 1f else .5f)) }
+        v.forEachIndexed { k, n -> val h = (n.toFloat() / top * grow * size.height).coerceAtLeast(2.dp.toPx()); block(slot * k + slot * .16f, size.height - h, slot * .68f, h, 3.dp.toPx(), if (n == 0) Rule else Tone.MOVE.c.copy(if (k == i) 1f else .5f)) }
     }
     Ends("12 am", "6 am", "12 pm", "6 pm", "12 am")
 }
@@ -173,16 +183,20 @@ fun BatteryChart(points: List<Pair<java.time.LocalDateTime, Int>>, days: Long = 
 
 private fun round(l: Float, t: Float, w: Float, h: Float, r: Float) = Path().apply { addRoundRect(RoundRect(Rect(Offset(l, t), Size(w, h)), CornerRadius(r))) }
 
+/** A solid bar, or in the Dots look one built of dots. */
+private fun DrawScope.block(l: Float, t: Float, w: Float, h: Float, r: Float, color: Color) = if (skin.dots) cells(l, t, w, h, color) else drawPath(round(l, t, w, h, r), color)
+
 /** A polished, lit bar: its own colour glows round it and light lies along its top. */
 private fun DrawScope.lit(at: Offset, s: Size, brush: Brush, color: Color) {
     val r = CornerRadius(s.height / 2)
     drawIntoCanvas { it.nativeCanvas.drawRoundRect(at.x, at.y, at.x + s.width, at.y + s.height, r.x, r.x, android.graphics.Paint().apply { isAntiAlias = true; this.color = color.toArgb(); setShadowLayer(9.dp.toPx(), 0f, 0f, color.copy(alpha = if (skin.light) .3f else .7f).toArgb()) }) }
     drawRoundRect(brush, at, s, r); shine(at, s, r)
 }
-private fun DrawScope.shine(at: Offset, s: Size, r: CornerRadius) = drawRoundRect(Brush.verticalGradient(listOf(Color.White.copy(if (skin.light) .38f else .42f), Color.Transparent), at.y, at.y + s.height * .6f), at, s, r)
+private fun DrawScope.shine(at: Offset, s: Size, r: CornerRadius) = if (skin.dots) Unit else drawRoundRect(Brush.verticalGradient(listOf(Color.White.copy(if (skin.light) .38f else .42f), Color.Transparent), at.y, at.y + s.height * .6f), at, s, r)
 
 /** The metal cap that marks today's value, with a lit index line. */
 private fun DrawScope.cap(x: Float, y: Float, color: Color, upright: Boolean = true) {
+    if (skin.dots) return mark(x, y, Tone.HEART.c, upright)
     val w = (if (upright) 16 else 30).dp.toPx(); val h = (if (upright) 34 else 14).dp.toPx(); val o = Offset(x - w / 2, y - h / 2)
     drawRoundRect(Color.Black.copy(if (skin.light) .16f else .45f), o + Offset(0f, 3.dp.toPx()), Size(w, h), CornerRadius(5.dp.toPx()))
     drawRoundRect(Brush.verticalGradient(listOf(MetalHi, MetalLo), o.y, o.y + h), o, Size(w, h), CornerRadius(5.dp.toPx()))
@@ -192,7 +206,7 @@ private fun DrawScope.cap(x: Float, y: Float, color: Color, upright: Boolean = t
 }
 
 @Composable
-private fun Ends(vararg t: String) = Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) { t.forEach { Text(it, style = body(13, Muted)) } }
+private fun Ends(vararg t: String) = Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) { t.forEach { Text(it, style = label()) } }
 private fun day(d: LocalDate) = if (d == LocalDate.now()) "Today" else d.format(DAY)
 
 /** Lets a screen reader move through a chart that others drag. */
@@ -207,13 +221,13 @@ private val poured = mutableSetOf<Int>()
 /** A score whose digits are the glass: colour rises to the score, sloshes, and comes to rest. Nothing moves after that. */
 @Composable
 fun LiquidScore(value: Int, size: Int, spoken: String) {
-    val color = if (value >= 67) Tone.RECOVERY.c else if (value >= 34) Amber else Bad
+    val color = if (value < 34) Bad else if (value >= 67) Tone.RECOVERY.c else if (skin.dots) Ink else Amber; val empty = if (skin.dots) lerp(Muted, PanelTop, .5f) else Muted
     val pen = rememberTextMeasurer(); val style = display(size); val text = remember(value, size, skin, LocalDensity.current) { pen.measure(value.toString(), style) }
     val t = remember(value) { Animatable(if (value in poured) 1f else 0f) }
     LaunchedEffect(value) { poured += value; t.animateTo(1f, tween(2400, easing = LinearEasing)) }
     val d = LocalDensity.current
     Canvas(Modifier.size(with(d) { text.size.width.toDp() }, with(d) { text.size.height.toDp() }).semantics { contentDescription = spoken }) {
-        drawText(text, Muted)
+        drawText(text, empty)
         val rise = 1 - Math.pow(1.0 - t.value, 4.0).toFloat(); val calm = (1 - t.value) * (1 - t.value)
         val base = text.firstBaseline; val tall = size.sp.toPx() * .72f // the height of a digit
         val top = base - tall * value / 100f * rise; val swing = 1.5.dp.toPx() + 8.dp.toPx() * calm
@@ -237,6 +251,7 @@ fun Scale(value: Int?, tone: Tone, past: List<Int> = emptyList(), target: IntRan
             val inset = 8.dp.toPx(); val y = 42.dp.toPx(); val h = 12.dp.toPx()
             fun x(v: Float) = inset + v / 100 * (size.width - 2 * inset)
             past.groupingBy { it }.eachCount().forEach { (v, n) -> val top = y - h - (4 + 5 * minOf(n, 4)).dp.toPx(); drawLine(Muted.copy(.75f), Offset(x(v.toFloat()), y - h), Offset(x(v.toFloat()), top), 1.5.dp.toPx(), StrokeCap.Round) }
+            if (skin.dots) { val to = value?.let { x(it * grow) }; track(y, h, 0f, to ?: 0f, tone.c, target?.let { x(it.first.toFloat())..x(it.last.toFloat()) }); if (to != null) cap(to, y, tone.c); return@Canvas }
             drawRoundRect(Sunk, Offset(0f, y - h / 2), Size(size.width, h), CornerRadius(h / 2)); drawRoundRect(Rule, Offset(0f, y - h / 2), Size(size.width, h), CornerRadius(h / 2), Stroke(1.dp.toPx()))
             if (target != null) hatch(round(x(target.first.toFloat()), y - h / 2, x(target.last.toFloat()) - x(target.first.toFloat()), h, 3.dp.toPx()), tone.c.copy(.9f))
             if (value != null) {
@@ -257,6 +272,7 @@ fun Fader(m: Metric, v: Double, usual: ClosedFloatingPointRange<Double>?, status
         if (usual != null) Canvas(Modifier.fillMaxWidth().height(38.dp)) {
             val half = ((usual.endInclusive - usual.start) / 2).coerceAtLeast(.01); val mid = (usual.start + usual.endInclusive) / 2; val y = size.height / 2; val h = 8.dp.toPx(); val inset = 9.dp.toPx()
             fun x(q: Double) = inset + ((q - mid) / (half * 2.4) + 1).toFloat().coerceIn(0f, 2f) / 2 * (size.width - 2 * inset)
+            if (skin.dots) { track(y, h, x(usual.start), x(usual.endInclusive), m.tone.c); mark(x(v), y, if (Insights.side(m, v, usual) != 0) Tone.HEART.c else Ink, true); return@Canvas }
             drawRoundRect(Sunk, Offset(0f, y - h / 2), Size(size.width, h), CornerRadius(h / 2)); drawRoundRect(Rule, Offset(0f, y - h / 2), Size(size.width, h), CornerRadius(h / 2), Stroke(1.dp.toPx()))
             drawRoundRect(Brush.horizontalGradient(listOf(m.tone.deep, m.tone.c.copy(.8f), m.tone.deep), x(usual.start), x(usual.endInclusive)), Offset(x(usual.start), y - h / 2), Size(x(usual.endInclusive) - x(usual.start), h), CornerRadius(h / 2))
             cap(x(v), y, if (Insights.side(m, v, usual) != 0) Amber else Ink)
@@ -289,7 +305,7 @@ fun Gauge(name: String, figure: String?, line: String, part: Float?, tone: Tone,
     val grow by reveal(name)
     Column((if (click != null) modifier.press(bleed = 6, click = click) else modifier).padding(vertical = 8.dp).semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(name, style = body(15, Muted, 500))
-        Text(figure ?: "–", style = display(if ((figure?.length ?: 0) > 5) 25 else 30), maxLines = 1, softWrap = false)
+        Text(figure ?: "–", style = display(if (!skin.dots) (if ((figure?.length ?: 0) > 5) 25 else 30) else when (figure?.length ?: 0) { in 0..3 -> 30; in 4..5 -> 25; else -> 21 }), maxLines = 1, softWrap = false)
         if (week.count { it != null } >= 3) Canvas(Modifier.fillMaxWidth().height(30.dp)) {
             val known = week.filterNotNull(); val lo = known.min(); val span = known.max() - lo; val pad = 5.dp.toPx()
             fun at(i: Int) = Offset(pad + (size.width - 2 * pad) * i / (week.size - 1), if (span <= 0) size.height / 2 else pad + (1 - (week[i]!! - lo) / span).toFloat() * (size.height - 2 * pad))
@@ -301,6 +317,7 @@ fun Gauge(name: String, figure: String?, line: String, part: Float?, tone: Tone,
                 if (week[end] != null) drawCircle(tone.c, 3.2.dp.toPx(), at(end))
             }
         } else Canvas(Modifier.fillMaxWidth().height(8.dp)) {
+            if (skin.dots) { track(size.height / 2, size.height, 0f, size.width * (part ?: 0f).coerceIn(0f, 1f) * grow, tone.c); return@Canvas }
             val r = CornerRadius(size.height / 2); drawRoundRect(Sunk, cornerRadius = r); drawRoundRect(Rule, cornerRadius = r, style = Stroke(1.dp.toPx()))
             if (part != null) (size.width * part.coerceIn(0f, 1f) * grow).coerceAtLeast(size.height).let { w -> drawRoundRect(Brush.horizontalGradient(listOf(tone.weak, tone.c), 0f, w), size = Size(w, size.height), cornerRadius = r) }
         }
@@ -364,7 +381,7 @@ fun StageNights(days: Days, to: LocalDate, need: Double) {
         dots(); val slot = size.width / dates.size; val w = minOf(slot * .62f, 26.dp.toPx()); val gap = 2.dp.toPx()
         dates.forEachIndexed { i, x -> var y = size.height; val fade = if (i == picked) 1f else .5f
             parts(days.getValue(x)).forEachIndexed { k, h -> val tall = (h / top * size.height).toFloat() * grow
-                if (tall > gap) drawPath(round(slot * i + (slot - w) / 2, y - tall, w, tall - gap, 4.dp.toPx()), Color(skin.stages[k]).copy(fade)); y -= tall } }
+                if (tall > gap) block(slot * i + (slot - w) / 2, y - tall, w, tall - gap, 4.dp.toPx(), Color(skin.stages[k]).copy(fade)); y -= tall } }
         val line = size.height - (need / top * size.height).toFloat()
         drawLine(Soft, Offset(0f, line), Offset(size.width, line), 1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx())))
     }
@@ -406,6 +423,7 @@ fun ZoneBars(minutes: List<Int>) {
         Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row { Text(name, Modifier.weight(1f), style = body(15, if (m > 0) Ink else Muted)); Text(if (m == 0) "–" else hm(m / 60.0), style = body(15, Ink, 600)) }
             Canvas(Modifier.fillMaxWidth().height(10.dp)) {
+                if (skin.dots) { track(size.height / 2, size.height * .8f, 0f, size.width * m / most * grow, lerp(Tone.HEART.weak, Tone.HEART.c, i / 5f)); return@Canvas }
                 val r = CornerRadius(size.height / 2); drawRoundRect(Sunk, cornerRadius = r); drawRoundRect(Rule, cornerRadius = r, style = Stroke(1.dp.toPx()))
                 if (m > 0) { val w = (size.width * m / most * grow).coerceAtLeast(size.height); val c = lerp(Tone.HEART.weak, Tone.HEART.c, i / 5f)
                     drawRoundRect(Brush.horizontalGradient(listOf(c.copy(.55f), c), 0f, w), size = Size(w, size.height), cornerRadius = r); hatch(round(0f, 0f, w, size.height, size.height / 2), Paper.copy(.12f), 6.dp.toPx(), 1.5.dp.toPx()) }
@@ -420,7 +438,8 @@ fun UseBars(days: List<Pair<String, Double>>) {
     val grow by reveal(Unit); val most = days.maxOf { it.second }.coerceAtLeast(1.0)
     days.forEach { (name, v) -> Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         Text(name, Modifier.widthIn(min = 44.dp), style = body(15, Muted, 500))
-        Canvas(Modifier.weight(1f).height(10.dp)) { val r = CornerRadius(size.height / 2); drawRoundRect(Sunk, cornerRadius = r); drawRoundRect(Rule, cornerRadius = r, style = Stroke(1.dp.toPx()))
+        Canvas(Modifier.weight(1f).height(10.dp)) { if (skin.dots) { track(size.height / 2, size.height * .8f, 0f, if (v >= .5) size.width * (v / most).toFloat() * grow else 0f, Tone.RECOVERY.c); return@Canvas }
+            val r = CornerRadius(size.height / 2); drawRoundRect(Sunk, cornerRadius = r); drawRoundRect(Rule, cornerRadius = r, style = Stroke(1.dp.toPx()))
             if (v >= .5) { val w = (size.width * (v / most).toFloat() * grow).coerceAtLeast(size.height); drawRoundRect(Brush.horizontalGradient(listOf(Tone.RECOVERY.c.copy(.55f), Tone.RECOVERY.c), 0f, w), size = Size(w, size.height), cornerRadius = r) } }
         Text("${v.f(0)}%", Modifier.widthIn(min = 40.dp), style = body(15, Ink, 600)) } }
 }
@@ -435,6 +454,7 @@ fun WeekFaders(week: List<Pair<LocalDate, Int?>>, selected: LocalDate, tone: Ton
             Text(v?.toString() ?: "–", style = body(15, if (d == selected) Ink else Muted, 600))
             Canvas(Modifier.size(34.dp, 120.dp)) {
                 val w = 6.dp.toPx(); val x = size.width / 2; val pad = 8.dp.toPx(); val span = size.height - 2 * pad
+                if (skin.dots) { cells(x - w, 0f, 2 * w, size.height, Rule); if (v != null) cells(x - w, size.height * (1 - v / 100f * grow), 2 * w, size.height * v / 100f * grow, if (d == selected) (if (v < 34) Bad else tone.c) else tone.c.copy(.45f)); return@Canvas }
                 drawRoundRect(Sunk, Offset(x - w / 2, 0f), Size(w, size.height), CornerRadius(w)); drawRoundRect(Rule, Offset(x - w / 2, 0f), Size(w, size.height), CornerRadius(w), Stroke(1.dp.toPx()))
                 if (v != null) { val y = pad + (1 - v / 100f * grow) * span; val on = d == selected
                     drawRoundRect(tone.c.copy(if (on) 1f else .4f), Offset(x - w / 2, y), Size(w, size.height - y), CornerRadius(w)); cap(x, y, if (on) tone.c else tone.c.copy(.6f), false) }
@@ -489,7 +509,7 @@ fun TrendChart(name: String, tone: Tone, pts: List<Pair<LocalDate, Double>>, fro
     // Steps and effort still grow today, so an unfinished day would pull the average down.
     val whole = if (grows && pts.size > 1 && pts.last().first == LocalDate.now()) pts.dropLast(1) else pts
     Row(Modifier.fillMaxWidth()) { listOf("Low" to whole.minOf { it.second }, "Average" to whole.map { it.second }.average(), "High" to whole.maxOf { it.second }).forEach { (k, v) -> Column(Modifier.weight(1f)) { Text(k, style = body(14, Muted)); Text(show(v), style = body(16, Ink, 600)) } } }
-    if (usual != null) Note("Striped band: your usual range", Muted)
+    if (usual != null) Note(if (skin.dots) "Dotted band: your usual range" else "Striped band: your usual range", Muted)
 }
 
 /** Steps per day. Tap a bar to read it. Hatched: added by the phone while the band was off. */
@@ -510,6 +530,7 @@ fun StepsChart(days: Days, phone: (LocalDate) -> Double, to: LocalDate, goal: Do
             val v = days[d]?.get(Metric.STEPS); val x = slot * i + (slot - w) / 2
             if (v == null) { drawLine(Rule, Offset(x, size.height - 1.dp.toPx()), Offset(x + w, size.height - 1.dp.toPx()), 2.dp.toPx()); return@forEachIndexed }
             val h = (v / top * grow).toFloat() * size.height; val on = d == sel; val body = round(x, size.height - h, w, h, r); val a = if (on) 1f else .5f
+            if (skin.dots) { val more = (phone(d).coerceIn(0.0, v) / top * grow).toFloat() * size.height; cells(x, size.height - h, w, h, Tone.MOVE.c.copy(a * .45f)); if (h - more > 1f) clipRect(top = size.height - h + more) { cells(x, size.height - h, w, h, Tone.MOVE.c.copy(a)) }; return@forEachIndexed }
             if (on) glow(body, Tone.MOVE.c.copy(.5f), 1.dp.toPx())
             val extra = (phone(d).coerceIn(0.0, v) / top * grow).toFloat() * size.height
             clipRect(top = size.height - h + extra) { drawPath(body, Brush.verticalGradient(listOf(Tone.MOVE.c.copy(a), Tone.MOVE.deep.copy(a * .7f)), size.height - h, size.height)) }
@@ -527,7 +548,7 @@ fun SleepSchedule(days: Days, to: LocalDate) {
     val dates = (13L downTo 0L).map { to.minusDays(it) }; val grow by reveal(Unit); val feel = LocalHapticFeedback.current
     var pick by remember(to) { mutableIntStateOf(13) }; fun go(i: Int) { val n = i.coerceIn(0, 13); if (n != pick) { pick = n; feel.performHapticFeedback(HapticFeedbackType.TextHandleMove) } }
     val lit by animateFloatAsState(pick.toFloat(), tween(200)); val got = days[dates[pick]].orEmpty()
-    Column { Text(if (Metric.BED in got && Metric.WAKE in got) "${clock(got.getValue(Metric.BED))} to ${clock(got.getValue(Metric.WAKE))}" else "No sleep times", style = display(26, weight = 500)); Text(day(dates[pick]), style = body(15, Muted)) }
+    Column { Text(if (Metric.BED in got && Metric.WAKE in got) "${clock(got.getValue(Metric.BED))} to ${clock(got.getValue(Metric.WAKE))}" else "No sleep times", style = display(26, weight = 500, dots = false)); Text(day(dates[pick]), style = body(15, Muted)) }
     Row(Modifier.height(200.dp)) {
         Column(Modifier.fillMaxHeight().padding(end = 10.dp), Arrangement.SpaceBetween) { listOf("6 pm", "12 am", "6 am", "12 pm").forEach { Text(it, style = body(13, Muted)) } }
         Canvas(Modifier.weight(1f).fillMaxHeight().padding(vertical = 9.dp).semantics { contentDescription = "Sleep times for 14 nights. " + dates.joinToString { d ->
@@ -542,6 +563,7 @@ fun SleepSchedule(days: Days, to: LocalDate) {
                 val b = days[d]?.get(Metric.BED); val k = days[d]?.get(Metric.WAKE); val x = slot * i + (slot - w) / 2
                 if (b == null || k == null) { drawLine(Rule, Offset(x, y(3.0)), Offset(x + w, y(3.0)), 2.dp.toPx()); return@forEachIndexed }
                 val bar = round(x, y(b), w, ((y(k) - y(b)) * grow).coerceAtLeast(w), w / 2); val last = abs(i - lit) < .5f
+                if (skin.dots) { cells(x, y(b), w, ((y(k) - y(b)) * grow).coerceAtLeast(w), if (last) Ink else Tone.NIGHT.c.copy(.7f)); return@forEachIndexed }
                 if (last) glow(bar, Tone.NIGHT.c.copy(.5f), 1.dp.toPx())
                 drawPath(bar, Brush.verticalGradient(listOf(Tone.NIGHT.c.copy(if (last) 1f else .6f), Tone.NIGHT.deep.copy(if (last) 1f else .6f)), y(b), y(k)))
             }
@@ -564,6 +586,7 @@ fun SleepWindow(days: Days, date: LocalDate, bed: Double, wake: Double, move: (D
             val inset = 8.dp.toPx(); val y = 40.dp.toPx(); val h = 16.dp.toPx()
             fun x(v: Double) = inset + ((v + 6) / 18).toFloat().coerceIn(0f, 1f) * (size.width - 2 * inset)
             past.filter { it in -6.0..12.0 }.forEach { drawLine(Muted.copy(.6f), Offset(x(it), y - h), Offset(x(it), y - h - 10.dp.toPx()), 1.5.dp.toPx(), StrokeCap.Round) }
+            if (skin.dots) { val end = x(bed) + (x(wake) - x(bed)) * grow; track(y, h, x(bed), end, Ink); cap(end, y, Ink); return@Canvas }
             drawRoundRect(Sunk, Offset(0f, y - h / 2), Size(size.width, h), CornerRadius(h / 2)); drawRoundRect(Rule, Offset(0f, y - h / 2), Size(size.width, h), CornerRadius(h / 2), Stroke(1.dp.toPx()))
             val w = (x(wake) - x(bed)) * grow
             drawRoundRect(Brush.horizontalGradient(listOf(Tone.NIGHT.deep, Tone.NIGHT.c), x(bed), x(wake)), Offset(x(bed), y - h / 2), Size(w, h), CornerRadius(h / 2))
@@ -580,7 +603,7 @@ fun StageBar(parts: List<Triple<String, Double, Color>>) {
     Canvas(Modifier.fillMaxWidth().height(44.dp).semantics { contentDescription = parts.joinToString { "${it.first} ${hm(it.second)}" } }) {
         val gap = 3.dp.toPx(); val sum = parts.sumOf { it.second }; val room = size.width - gap * (parts.size - 1); var x = 0f
         clipRect(right = size.width * grow) { parts.forEach { (n, v, c) -> val w = (v / sum).toFloat() * room; val s = round(x, 0f, w, size.height, 5.dp.toPx())
-            if (n == "Awake") { drawPath(s, c.copy(.2f)); hatch(s, c) } else { drawPath(s, c); shine(Offset(x, 0f), Size(w, size.height), CornerRadius(5.dp.toPx())) }; x += w + gap } }
+            if (skin.dots) cells(x, 0f, w, size.height, c) else if (n == "Awake") { drawPath(s, c.copy(.2f)); hatch(s, c) } else { drawPath(s, c); shine(Offset(x, 0f), Size(w, size.height), CornerRadius(5.dp.toPx())) }; x += w + gap } }
     }
 }
 
@@ -638,7 +661,7 @@ fun YearsBar(years: Double, most: Double) = Canvas(Modifier.fillMaxWidth().heigh
     val mid = size.width / 2; val w = (abs(years) / most.coerceAtLeast(.5)).toFloat().coerceAtMost(1f) * mid; val c = if (years > 0) Tone.MOVE else Tone.RECOVERY; val y = size.height / 2
     drawLine(Rule, Offset(0f, y), Offset(size.width, y), 1.dp.toPx())
     val bar = round(if (years > 0) mid else mid - w, 1.dp.toPx(), w.coerceAtLeast(1f), size.height - 2.dp.toPx(), 3.dp.toPx())
-    if (years > 0) { drawPath(bar, c.c.copy(.3f)); hatch(bar, c.c) } else drawPath(bar, c.c)
+    if (skin.dots) cells(if (years > 0) mid else mid - w, 1.dp.toPx(), w.coerceAtLeast(1f), size.height - 2.dp.toPx(), if (years > 0) Tone.HEART.c else Ink) else if (years > 0) { drawPath(bar, c.c.copy(.3f)); hatch(bar, c.c) } else drawPath(bar, c.c)
     drawLine(Muted, Offset(mid, 0f), Offset(mid, size.height), 1.5.dp.toPx())
 }
 
@@ -649,7 +672,7 @@ fun DayCell(top: String, score: Int?, selected: Boolean, modifier: Modifier, spo
         Box(Modifier.fillMaxWidth().heightIn(min = 52.dp), Alignment.Center) {
             Canvas(Modifier.matchParentSize()) {
                 val r = CornerRadius(8.dp.toPx())
-                if (score != null) drawRoundRect(if (score >= 67) Tone.RECOVERY.c.copy(.5f) else if (score >= 34) Amber.copy(.24f) else Bad.copy(.34f), cornerRadius = r) else drawRoundRect(Rule, cornerRadius = r, style = Stroke(1.dp.toPx()))
+                if (score != null) drawRoundRect(if (score >= 67) Tone.RECOVERY.c.copy(if (skin.dots) .26f else .5f) else if (score >= 34) Amber.copy(if (skin.dots) .08f else .24f) else Bad.copy(.34f), cornerRadius = r) else drawRoundRect(Rule, cornerRadius = r, style = Stroke(1.dp.toPx()))
                 if (selected) drawRoundRect(Signal, cornerRadius = r, style = Stroke(2.dp.toPx()))
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) { Text(score?.toString() ?: "–", style = body(15, Ink, 600)); Text(top, style = body(12, Soft), textAlign = TextAlign.Center) }
@@ -670,7 +693,7 @@ fun DayStrap(date: LocalDate, before: List<Double?>?, today: List<Double?>?, bed
     fun hour(i: Int) = i / 12.0 - 6
     fun near(x: Float) = (x * n).toInt().coerceIn(0, n - 1).let { i -> known.minBy { abs(it - i) }.takeIf { abs(it - i) <= 2 } ?: i }
     val lowest = known.minBy { v[it]!! }
-    fun said(i: Int?) = if (i != null) "${clock(hour(i))}, " + (v[i]?.let { "${it.f(0)} bpm" } ?: "no reading") else (if (bed != null && wake != null) "Blue is your sleep, ${clock(bed)} to ${clock(wake)}. " else "") + "Lowest ${v[lowest]!!.f(0)} bpm at ${clock(hour(lowest))}."
+    fun said(i: Int?) = if (i != null) "${clock(hour(i))}, " + (v[i]?.let { "${it.f(0)} bpm" } ?: "no reading") else (if (bed != null && wake != null) "${if (skin.dots) "Grey" else "Blue"} is your sleep, ${clock(bed)} to ${clock(wake)}. " else "") + "Lowest ${v[lowest]!!.f(0)} bpm at ${clock(hour(lowest))}."
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Canvas(Modifier.fillMaxWidth().height(132.dp).semantics { contentDescription = "Your heart rate since 6 pm, ${known.minOf { v[it]!! }.f(0)} to ${known.maxOf { v[it]!! }.f(0)} beats per minute" }
             .stepper(said(pick)) { s -> pick = pick?.let { p -> known[(known.indexOfLast { k -> k <= p } + 6 * s).coerceIn(known.indices)] } ?: lowest }
