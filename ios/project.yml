@@ -1,0 +1,33 @@
+name: BandVitals
+options: { bundleIdPrefix: com.repvitals, deploymentTarget: { iOS: "16.0" } }
+settings: { SWIFT_VERSION: "5.0", MARKETING_VERSION: "0.1", CURRENT_PROJECT_VERSION: "1", TARGETED_DEVICE_FAMILY: "1" }
+targets:
+  BandVitals:
+    type: application
+    platform: iOS
+    sources:
+      - App
+      - { path: ../app/src/main/res/font/doto.ttf, buildPhase: resources }
+      - { path: ../app/src/main/res/font/space_grotesk.ttf, buildPhase: resources }
+      - { path: ../app/src/main/assets/band/black/00.webp, buildPhase: resources }
+    settings: { PRODUCT_BUNDLE_IDENTIFIER: com.repvitals.test, ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon }
+    info:
+      path: build/Info.plist
+      properties:
+        CFBundleDisplayName: BandVitals Test
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSBluetoothAlwaysUsageDescription: To read your Noise REP band. Nothing is sent anywhere.
+        UIAppFonts: [doto.ttf, space_grotesk.ttf]
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+  Tests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies: [{ target: BandVitals }]
+    settings: { GENERATE_INFOPLIST_FILE: "YES" }
+schemes:
+  BandVitals:
+    build: { targets: { BandVitals: all, Tests: [test] } }
+    test: { targets: [Tests] }
