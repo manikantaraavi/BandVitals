@@ -27,6 +27,8 @@ class WidgetTest {
         val full = Glance(days, Profile(LocalDate.of(1990, 3, 5), true, 175.0, 74.0), t, 640.0, pulse, "4:50 pm", "4:52 pm"); val empty = Glance(emptyMap(), null, t, 0.0, List(144) { null }, null, null)
         for (f in Face.entries) { val n = f.name.lowercase()
             save(Widgets.draw(c, f, full, f.w, f.h, Night), n); save(Widgets.draw(c, f, full, f.w, f.h, Dawn), "$n-light"); save(Widgets.draw(c, f, empty, f.w, f.h, Night), "$n-empty")
+            save(Widgets.draw(c, f, full, f.w, f.h, Lamp), "dots-$n"); save(Widgets.draw(c, f, full, f.w, f.h, Sheet), "dots-$n-light"); save(Widgets.draw(c, f, empty, f.w, f.h, Lamp), "dots-$n-empty")
+            save(Widgets.draw(c, f, full, if (f.w > 200) 260 else 130, 112, Lamp), "dots-$n-small")
             save(Widgets.draw(c, f, full, if (f.w > 200) 260 else 130, 112, Night), "$n-small")
             assertTrue(Widgets.spoken(f, full).isNotBlank() && Widgets.spoken(f, empty).isNotBlank())
         }

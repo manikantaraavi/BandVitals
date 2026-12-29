@@ -68,9 +68,9 @@ object Widgets {
     fun show(c: Context, m: AppWidgetManager, f: Face, ids: IntArray, g: Glance) = ids.forEach { id ->
         val o = m.getAppWidgetOptions(id)
         val w = o.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH).takeIf { it > 60 }?.coerceAtMost(480) ?: f.w; val h = o.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT).takeIf { it > 60 }?.coerceAtMost(260) ?: f.h
-        val mode = c.getSharedPreferences("look", Context.MODE_PRIVATE).getString("mode", null)
+        val mode = c.getSharedPreferences("look", Context.MODE_PRIVATE).getString("mode", null); val look = c.getSharedPreferences("look", Context.MODE_PRIVATE).getString("colours", null).let { k -> Colours.entries.firstOrNull { it.name == k } ?: Colours.DOTS }
         val v = RemoteViews(c.packageName, R.layout.widget)
-        fun pic(light: Boolean) = draw(c, f, g, w, h, if (light) Dawn else Night)
+        fun pic(light: Boolean) = draw(c, f, g, w, h, look.skin(light))
         if (mode == Mode.LIGHT.name || mode == Mode.DARK.name) v.setImageViewBitmap(R.id.face, pic(mode == Mode.LIGHT.name))
         else if (Build.VERSION.SDK_INT >= 31) v.setIcon(R.id.face, "setImageIcon", Icon.createWithBitmap(pic(true)), Icon.createWithBitmap(pic(false)))
         else v.setImageViewBitmap(R.id.face, pic(c.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK != Configuration.UI_MODE_NIGHT_YES))
@@ -104,17 +104,17 @@ object Widgets {
                 Face.DAY -> {
                     val mid = w * .40f
                     text("Recovery", 18f, 32f, 13f, muted, 500)
-                    val size = (h * .42f).coerceIn(40f, 72f); figure(g.recovery?.value?.toString() ?: "–", 18f, 32f + size * .95f, size, if (g.recovery == null) muted else main.of(s.light))
+                    val size = if (s.dots && h < 135) h * .36f else (h * .42f).coerceIn(40f, 72f); figure(g.recovery?.value?.toString() ?: "–", 18f, 32f + size * .95f, size, if (g.recovery == null) muted else main.of(s.light), room = mid - 28f)
                     fit(word(g), 18f, low - (if (h > 130 && g.read != null) 18f else 0f), 16f, ink, 600, mid - 26f)
                     if (h > 130 && g.read != null) text("Band ${g.read}", 18f, low, 12f, muted, 400)
                     val rows = listOf(Triple("Sleep", g.sleep?.value?.toString(), (g.sleep?.value ?: 0) / 100f to Tone.NIGHT), Triple("Effort", g.effort?.value?.toString(), (g.effort?.value ?: 0) / 100f to Tone.MOVE),
                         Triple("Steps", g.steps?.let(::steps), ((g.steps ?: 0.0) / Goals.steps).toFloat() to Tone.MOVE))
                     val gap = (h - 28f) / 3
-                    rows.forEachIndexed { i, (n, v, p) -> val y = 14f + gap * i + gap * .52f; text(n, mid, y, 14f, muted, 500); text(v ?: "–", r, y, 18f, ink, 600, right = true); bar(mid, y + gap * .16f, r - mid, 6f, p.first, p.second) }
+                    rows.forEachIndexed { i, (n, v, p) -> val y = 14f + gap * i + gap * .52f; text(n, mid, y, 14f, muted, 500); figure(v ?: "–", r, y, 20f, ink, right = true, room = r - mid - 54f); bar(mid, y + gap * .16f, r - mid, 6f, p.first, p.second) }
                 }
                 Face.RECOVERY -> {
                     text(titled("Recovery", g, w), 18f, 32f, 13f, muted, 500); age(g, w)
-                    val size = if (h < 135) h * .34f else (h * .46f).coerceAtMost(80f); figure(g.recovery?.value?.toString() ?: "–", 18f, 34f + size * .9f, size, if (g.recovery == null) muted else main.of(s.light))
+                    val size = if (h < 135) h * (if (s.dots) .29f else .34f) else (h * .46f).coerceAtMost(80f); figure(g.recovery?.value?.toString() ?: "–", 18f, 34f + size * .9f, size, if (g.recovery == null) muted else main.of(s.light))
                     fit(word(g), 18f, low - 12f, 15f, ink, 600, w - 36f); bar(18f, low - 4f, w - 36f, 6f, (g.recovery?.value ?: 0) / 100f, main)
                 }
                 Face.STEPS -> {
@@ -125,8 +125,9 @@ object Widgets {
                 }
                 Face.SLEEP -> {
                     val slept = g.day[Metric.SLEEP]?.let { it + (g.day[Metric.NAP] ?: 0.0) }; text(if (Metric.NAP in g.day) "Sleep, with nap" else "Last night", 18f, 32f, 13f, muted, 500)
-                    figure(slept?.let(::hm) ?: "No sleep yet", 18f, 72f, if (slept == null) 26f else 38f, ink)
-                    text("Score", r, 32f, 13f, muted, 500, right = true); figure(g.sleep?.value?.toString() ?: "–", r, 72f, 38f, main.of(s.light), right = true)
+                    val score = g.sleep?.value?.toString() ?: "–"; val left = w - 50f - width(score, 38f)
+                    if (slept == null) fit("No sleep yet", 18f, 70f, 22f, ink, 600, left) else figure(hm(slept), 18f, 72f, 38f, ink, room = left)
+                    text("Score", r, 32f, 13f, muted, 500, right = true); figure(score, r, 72f, 38f, main.of(s.light), right = true)
                     val deep = g.day[Metric.DEEP]; val rem = g.day[Metric.REM]; val y = maxOf(h * .56f, 84f)
                     val night = g.day[Metric.SLEEP]
                     if (night != null && deep != null && rem != null && night > deep + rem) stages(listOf(deep, rem, night - deep - rem), 18f, y, w - 36f, if (h < 135) 10f else 16f) else bar(18f, y + 4f, w - 36f, 8f, ((slept ?: 0.0) / g.need).toFloat(), main)
@@ -146,20 +147,24 @@ object Widgets {
     /** Draws in dp with the app's own faces and colours. */
     private class Pen(c: Context, val cv: Canvas, val w: Float, val h: Float, val s: Skin) {
         val ink = s.ink.toInt(); val muted = (if (s.light) s.muted else s.soft).toInt()
-        private val display = c.resources.getFont(R.font.instrument_sans); private val body = c.resources.getFont(R.font.figtree)
+        private val display = c.resources.getFont(if (s.dots) R.font.doto else R.font.instrument_sans); private val body = c.resources.getFont(if (s.dots) R.font.space_grotesk else R.font.figtree)
         private fun tint(color: Int, a: Float) = (color and 0xFFFFFF) or ((255 * a).toInt() shl 24)
-        fun Tone.of(light: Boolean) = shade(light).toInt()
+        fun Tone.of(light: Boolean) = shade(light, s.dots).toInt()
         private fun brush(size: Float, color: Int, face: Typeface, weight: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = face; fontVariationSettings = "'wght' $weight"; textSize = size; this.color = color; fontFeatureSettings = "tnum" }
         fun text(t: String, x: Float, y: Float, size: Float, color: Int, weight: Int, right: Boolean = false) = cv.drawText(t, x, y, brush(size, color, body, weight).apply { if (right) textAlign = Paint.Align.RIGHT })
         /** Smaller rather than cut off. */
         fun fit(t: String, x: Float, y: Float, size: Float, color: Int, weight: Int, room: Float) { val p = brush(size, color, body, weight); val n = p.measureText(t); if (n > room) p.textSize = size * room / n; cv.drawText(t, x, y, p) }
-        fun figure(t: String, x: Float, y: Float, size: Float, color: Int, right: Boolean = false) = cv.drawText(t, x, y, brush(size, color, display, 450).apply { letterSpacing = -.035f; if (right) textAlign = Paint.Align.RIGHT })
-        fun width(t: String, size: Float) = brush(size, ink, display, 450).apply { letterSpacing = -.035f }.measureText(t)
+        private fun dots(size: Float, color: Int) = if (s.dots) brush(size, color, display, 850).apply { fontVariationSettings = "'wght' 850, 'ROND' 100" } else brush(size, color, display, 450).apply { letterSpacing = -.035f }
+        /** A number, in round dots in the Dots look. Smaller rather than cut off or run into its neighbour. */
+        fun figure(t: String, x: Float, y: Float, size: Float, color: Int, right: Boolean = false, room: Float = w - 36f) { val p = dots(size, color); val n = p.measureText(t); if (n > room) p.textSize = size * room / n; if (right) p.textAlign = Paint.Align.RIGHT; cv.drawText(t, x, y, p) }
+        fun width(t: String, size: Float) = dots(size, ink).measureText(t)
         private fun fill(shader: Shader? = null, color: Int = ink) = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color; this.shader = shader }
 
         /** Glass a home screen can show: the wallpaper comes through a little, a faint ribbon lies in it, light on the rim. Android doesn't let a widget blur what is behind it. */
         fun pane(t: Tone) {
-            val box = RectF(.75f, .75f, w - .75f, h - .75f); val top = s.panelTop.toInt(); val low = s.panelLow.toInt(); val c = t.of(s.light)
+            val box = RectF(.75f, .75f, w - .75f, h - .75f)
+            if (s.dots) { cv.drawRoundRect(box, 26f, 26f, fill(color = s.panelTop.toInt())); cv.drawRoundRect(box, 26f, 26f, fill(color = s.rule.toInt()).apply { style = Paint.Style.STROKE; strokeWidth = 1.2f }); return }
+             val top = s.panelTop.toInt(); val low = s.panelLow.toInt(); val c = t.of(s.light)
             val clip = Path().apply { addRoundRect(box, 26f, 26f, Path.Direction.CW) }
             cv.drawPath(clip, fill(LinearGradient(0f, 0f, 0f, h, tint(top, .90f), tint(low, .94f), Shader.TileMode.CLAMP)))
             cv.save(); cv.clipPath(clip)
@@ -170,17 +175,22 @@ object Widgets {
             val rim = if (s.light) intArrayOf(tint(-1, 1f), tint(-1, .4f), tint(0x171411, .16f)) else intArrayOf(tint(-1, .40f), tint(-1, .06f), tint(-1, .18f))
             cv.drawRoundRect(box, 26f, 26f, fill(LinearGradient(0f, 0f, w, h, rim, null, Shader.TileMode.CLAMP)).apply { style = Paint.Style.STROKE; strokeWidth = 1.2f })
         }
+        /** A block of whole dots standing on its lower edge. */
+        private fun cells(x: Float, y: Float, w: Float, h: Float, color: Int) { val cols = Math.round(w / 5f).coerceAtLeast(1); val p = w / cols; val rows = Math.round(h / p).coerceAtLeast(1); val f = fill(color = color)
+            for (r in 0 until rows) for (c in 0 until cols) cv.drawCircle(x + p * (c + .5f), y + h - p * (r + .5f), p * .38f, f) }
         fun bar(x: Float, y: Float, w: Float, h: Float, k: Float, t: Tone) {
+            if (s.dots) { val n = Math.round(w / (h + .5f)).coerceAtLeast(1); val p = w / n; val on = if (k > 0) Math.round(n * k.coerceAtMost(1f)).coerceAtLeast(1) else 0
+                for (i in 0 until n) cv.drawCircle(x + p * (i + .5f), y + h / 2, p * .38f, fill(color = if (i < on) t.of(s.light) else s.rule.toInt())); return }
             cv.drawRoundRect(RectF(x, y, x + w, y + h), h / 2, h / 2, fill(color = s.sunk.toInt()))
             if (k > 0) { val e = x + maxOf(h, w * k.coerceAtMost(1f)); val c = t.of(s.light); cv.drawRoundRect(RectF(x, y, e, y + h), h / 2, h / 2, fill(LinearGradient(x, 0f, e, 0f, tint(c, .6f), c, Shader.TileMode.CLAMP))) }
         }
-        fun column(x: Float, y: Float, w: Float, h: Float, t: Tone, now: Boolean) = cv.drawRoundRect(RectF(x, y, x + w, y + h), 3.5f, 3.5f, fill(color = tint(t.of(s.light), if (now) 1f else .5f)))
-        fun stages(v: List<Double>, x: Float, y: Float, w: Float, h: Float) { var at = x; val room = w - 2f * (v.size - 1); val sum = v.sum(); v.forEachIndexed { i, n -> val l = (room * n / sum).toFloat(); cv.drawRoundRect(RectF(at, y, at + l, y + h), 4f, 4f, fill(color = s.stages[i].toInt())); at += l + 2 } }
+        fun column(x: Float, y: Float, w: Float, h: Float, t: Tone, now: Boolean) = if (s.dots) cells(x, y, w, h, if (now) t.of(s.light) else tint(t.of(s.light), .42f)) else cv.drawRoundRect(RectF(x, y, x + w, y + h), 3.5f, 3.5f, fill(color = tint(t.of(s.light), if (now) 1f else .5f)))
+        fun stages(v: List<Double>, x: Float, y: Float, w: Float, h: Float) { var at = x; val room = w - 2f * (v.size - 1); val sum = v.sum(); v.forEachIndexed { i, n -> val l = (room * n / sum).toFloat(); if (s.dots) cells(at, y, l, h, s.stages[i].toInt()) else cv.drawRoundRect(RectF(at, y, at + l, y + h), 4f, 4f, fill(color = s.stages[i].toInt())); at += l + 2 } }
         /** A gap in the readings stays a gap. */
         fun line(v: List<Double?>, x: Float, y: Float, w: Float, h: Float, t: Tone) {
             val have = v.filterNotNull(); val lo = have.min(); val span = maxOf(have.max() - lo, 20.0); val c = t.of(s.light); val p = Path(); var pen = false; var end: PointF? = null
             v.forEachIndexed { i, n -> if (n == null) pen = false else { val q = PointF(x + w * i / (v.size - 1), (y + h - h * (n - lo) / span).toFloat()); if (pen) p.lineTo(q.x, q.y) else p.moveTo(q.x, q.y); pen = true; end = q } }
-            cv.drawPath(p, Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2.2f; strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND; color = c })
+            cv.drawPath(p, Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 2.2f; strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND; color = c; if (s.dots) { strokeWidth = 2.8f; pathEffect = DashPathEffect(floatArrayOf(.01f, 4.6f), 0f) } })
             end?.let { cv.drawCircle(it.x, it.y, 6.5f, fill(color = s.panelLow.toInt())); cv.drawCircle(it.x, it.y, 4.2f, fill(color = c)) }
         }
     }
